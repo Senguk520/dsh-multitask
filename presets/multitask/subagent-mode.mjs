@@ -19,9 +19,11 @@
  *
  *   - `tools.restrict()`（原生能力）—— **收窄可见的工具集合**。
  *     它只能做减法，且 `run_code` 是被保留的传输名，`restrict()` 明确拒绝它。
- *   - `presentAs('ptc')`（本模块）—— **改变工具面被呈现的方式**：整张工具面塌缩成
+ *   - PTC 呈现（本模块）—— **改变工具面被呈现的方式**：整张工具面塌缩成
  *     「模型只能直呼 `run_code`，其余一切在程序里经生成的 SDK 调用」。
- *     这不是筛选，是换一套呈现；用 `restrict()` 模拟不出来。
+ *     这不是筛选，是换一套呈现；用 `restrict()` 模拟不出来。DSH ≤0.2.x 通过
+ *     `agent.ctx.tools.presentAs('ptc')` 声明；DSH 0.3 删除该方法后，本模块在 worker
+ *     自己的 scope 上实例化官方 `PtcToolRegistry` 并 `mountRoot()`。
  *
  * 所以 `subagent_ptc` 那一行**刻意不配任何工具筛选** —— 塌缩由本模块完成。
  *
@@ -57,6 +59,8 @@
  *
  * 反过来，如果这里抛错，代价是**整个子代理会话起不来**。两害相权，本模块选择：
  * 任何一步不确定就**不动作**，只留一条 warn（每种原因只报一次），绝不中断会话。
+ * 新路径的异步导入/挂载失败也被同一个 catch 包住，返回给 `agent/created` 的 Promise
+ * 始终 resolve，因此不会把 worker 创建事务回滚。
  *
  * ⚠️ 但「降级」不等于「看不见」：`warnOnce` 每种原因每进程只报一次，于是派 N 个 ptc
  * worker 而塌缩装不上时，日志里也只有 1 行 warn —— 外在表现是「日志看着正常，实际上
@@ -66,9 +70,9 @@
  *
  * ── 绝不碰协调者 ─────────────────────────────────────────────────────────────
  *
- * ≥ 对协调者 scope 调 `presentAs('ptc')` 会把它的只读核对工具全部塌缩成「只能经
- *   SDK 到达」，**减震器的语义就被改写了**：协调者保留 `read`/`grep`/`glob` 的目的
- *   正是让它能独立核对子代理的结论，而不是盲信。
+ * 对协调者 scope 应用 PTC 呈现（旧版 presentAs / 新版根注册表都一样）会把它的只读
+ * 核对工具全部塌缩成「只能经 SDK 到达」，**减震器的语义就被改写了**：协调者保留
+ * `read`/`grep`/`glob` 的目的正是让它能独立核对子代理的结论，而不是盲信。
  *
  * 所以本模块用与 guard 相同的三信号判定（`origin` / `parentSession` /
  * `delegationDepth`）**先确证这是子代理**，否则直接返回。这是硬前置，不是优化。
@@ -82,8 +86,8 @@ export const name = 'multitask-subagent-mode'
 /**
  * 本模块**不**声明 `inject`。
  *
- * 它需要的东西都不是「服务」：`agent/created` 是 ctx 事件，`presentAs` 是从
- * `agent.ctx.tools` 上取的、`ptcRuntime` 是用 `ctx.get()` 探测的。
+ * 它需要的东西都不是「强注入服务」：`agent/created` 是 ctx 事件，`presentAs` 或
+ * `PtcToolRegistry` 只在子代理分支里按需取得、`ptcRuntime` 是用 `ctx.get()` 探测的。
  *
  * 声明 `inject: ['tools']` 反而有害：那会让本模块在 tools 服务存在之前就挂住，
  * 也会把一个可选能力变成硬依赖 —— 而本模块的设计前提正是「能力缺失时安静退场」。
@@ -94,12 +98,16 @@ export const inject = []
  * PTC worker 那一行的 **provider 名**。
  *
  * ⚠️ 必须与 `composition.mjs` 导出的 `PTC_PROVIDER` **逐字一致**。
- * 两个文件各自留一份常量而不是互相 import，是为了保持本模块「零 import」的约定
- * （相对 import 也不继承入口的 `?v=N` query，会让改文本后取回旧模块）；
+ * 两个文件各自留一份常量而不是互相 import，是为了保持本模块「零相对 import」的约定
+ * （相对 import 不继承入口的 `?v=N` query，会让改文本后取回旧模块）；新路径对官方
+ * 根注册表包使用按需动态 import，避免旧宿主仅因缺这个包而加载失败；
  * 代价是改一处必须改两处 —— `test/repo-consistency.mjs` 里有用例比对这两个字符串
  * 与行表里的 provider，来挡住不同步。
  */
 const PTC_PROVIDER = 'multitask_ptc'
+
+/** DSH 0.3 的 PTC 根注册表包；仅新路径动态导入，旧宿主不要求安装它。 */
+const PTC_REGISTRY_PACKAGE = '@deepseek-ai/dsh-tool-registry-ptc'
 
 /**
  * minimal worker 那一行的 provider 名 —— 本模块只用它做**排他判定**。
@@ -176,7 +184,8 @@ function isDelegatedChild(agent) {
  *
  * 两个来源都试：`ownEvents()`（本 session 自有的事件，不含 fork 继承的前缀）优先，
  * 再退到 `snapshotEvents()`（全量）。二者都是同步读，因而能在 `agent/created`
- * 这个非异步窗口里使用 —— 这也是本模块必须同步判定的原因：
+ * 的起始阶段立刻判定身份。旧版 presentAs 路径同步完成；0.3 根注册表路径必须异步
+ * 导入/挂载，因此监听器把 Promise 返回给 Cordis serial，让创建等到挂载完成后再放行。
  * 呈现一旦错过首次 prompt 组装，第一次请求就已经发出去、塌缩不了。
  *
  * 注：这两个方法在上游被标记为 deprecated（推荐异步 `sessionQuery`），但那套 API 是
@@ -265,15 +274,11 @@ function modeForChild(agent) {
 /**
  * 探测 PTC 运行时是否可用。
  *
- * ⚠️ 这一步**不能省**，而且省掉的后果很严重：
- * `presentAs('ptc')` 本身**不会**因为没有运行时而抛错 —— 它只是给该 scope 的 layer
- * 设上 `mode`，并注册两段 systemPrompt section。真正报错发生在那两段 section 被
- * **渲染**的时候：`dsh-tools` 的 `requirePtcRuntime()` 会抛
- * `mode "ptc" requires a PTC runtime — load a ctx.ptcRuntime implementation …`。
- *
- * 也就是说：在缺少运行时的部署里贸然 `presentAs('ptc')`，会让该子代理的**首次
- * prompt 组装直接失败** —— 一个本来能正常干活的 worker 被本模块弄坏了。
- * 所以可用性必须在**调用 presentAs 之前**确认，而不是等它抛错。
+ * ⚠️ 这一步**不能省**，而且省掉的后果很严重：旧版 `presentAs('ptc')` 本身不会
+ * 因缺少运行时抛错，真正报错发生在 PTC 段落渲染时；新版 `PtcToolRegistry` 的
+ * `mountRoot()` 会注册必填的 SDK 段落，其渲染/执行同样要求 `ctx.ptcRuntime`。
+ * 在缺少运行时的部署里贸然声明 PTC，会让该子代理的**首次 prompt 组装失败**——
+ * 一个本来能正常干活的 worker 被本模块弄坏了。所以两种路径都要先确认运行时存在。
  *
  * @param ctx - 插件上下文（与 dsh-liangshen 的 tool-catalog 同款探测写法）。
  * @returns 运行时存在时为 true。
@@ -287,10 +292,49 @@ function ptcRuntimeReady(ctx) {
 }
 
 /**
+ * 载入 DSH 0.3 的 PTC 根注册表实现。
+ *
+ * 本包把该官方包声明为可选 peer：链接目录在 DSH 的 runtime resolution 中会按
+ * 本包 `peerDependencies` 找到宿主自带的实现，所以生产路径直接动态导入即可。
+ * 为不支持包内动态导入的嵌入方保留 `ctx.loader.import` 回退；`ptcRegistryLoader`
+ * 只供进程内回归测试注入替身，生产 composition 不传它。
+ *
+ * @param ctx - 预设插件上下文。
+ * @param config - 本模块的插件配置。
+ * @returns 官方包的模块命名空间。
+ */
+async function loadPtcRegistryModule(ctx, config) {
+  if (typeof config?.ptcRegistryLoader === 'function') return await config.ptcRegistryLoader()
+  try {
+    return await import(PTC_REGISTRY_PACKAGE)
+  } catch (directError) {
+    const loader = ctx?.loader ?? (() => {
+      try {
+        return ctx?.get?.('loader')
+      } catch {
+        return undefined
+      }
+    })()
+    if (typeof loader?.import === 'function') {
+      try {
+        return await loader.import(PTC_REGISTRY_PACKAGE)
+      } catch {
+        // 保留直接导入的原始错误，下面抛出；避免用 loader 的二次错误掩盖根因。
+      }
+    }
+    throw directError
+  }
+}
+
+/**
  * 装载本模块：给带 PTC 标记的子代理 scope 声明 PTC 呈现。
  *
+ * DSH ≤0.2.x 走 `agent.ctx.tools.presentAs('ptc')`；DSH 0.3 移除 presentAs 后，
+ * 改为在该 worker 自己的 scope 上实例化官方 `PtcToolRegistry` 并 `mountRoot()`。
+ * 两条路径都在 `agent/created` 完成，赶在首次系统提示与工具步骤组装之前。
+ *
  * @param ctx - preset scope 的插件上下文。
- * @param config - 该行在 composition 里的 `config`（`{ enabled }`）。
+ * @param config - 该行在 composition 里的 `config`（`{ enabled }`；注入 loader 仅测试）。
  */
 export function apply(ctx, config) {
   if (config?.enabled === false) return
@@ -298,13 +342,16 @@ export function apply(ctx, config) {
   const warn = warnOnceFactory(ctx)
 
   /**
-   * 已经成功声明过的 agent；`presentAs` 一个 scope 只能调一次
-   * （再调会抛 `one composition selects one presentation`），所以必须去重。
+   * 已经成功声明过的 agent；旧版 `presentAs` 一个 scope 只能调一次
+   * （再调会抛 `one composition selects one presentation`），新版一个 scope 也只能
+   * 有一个根；两条路径都必须去重。
    * 用 WeakSet 而不是 Set：agent 被回收后不该由本模块持有强引用。
    */
   const declared = new WeakSet()
   /** 已经失败过的 agent：同一原因只报一次，也不重试（重试同样会失败）。 */
   const refused = new WeakSet()
+  /** 新版异步挂载的在途任务：同一 agent 的并发 created 事件复用同一次挂载。 */
+  const pending = new WeakMap()
 
   /**
    * 按原因累计「塌缩被跳过」的次数。
@@ -326,7 +373,7 @@ export function apply(ctx, config) {
    * 与「跳过了几次、刚才是第几次」（要能累计，所以走 info）。两者共用一个固定前缀，
    * 一条 grep 就能同时捞到。
    *
-   * @param reason - 失败分支短名（ASCII kebab-case，见三个调用点）。
+   * @param reason - 失败分支短名（ASCII kebab-case）。
    * @param message - **原告警文本**，逐字保留；标识只追加在末尾，不重写措辞。
    */
   const noteCollapseSkipped = (reason, message) => {
@@ -368,11 +415,16 @@ export function apply(ctx, config) {
     }
 
     const tools = agent?.ctx?.tools
-    if (tools === undefined || tools === null || typeof tools.presentAs !== 'function') {
+    if (tools?.presentAs === undefined) {
+      // DSH 0.3：`presentAs` 已删除，改用挂在 worker scope 上的 PTC 根注册表。
+      // 返回 Promise；`agent/created` 的 serial 监听器会等它完成再放行首个模型步骤。
+      return declareRootRegistryPresentation(agent, mode)
+    }
+    if (typeof tools.presentAs !== 'function') {
       refused.add(agent)
       noteCollapseSkipped(
-        'no-present-as',
-        `the subagent scope exposes no tools.presentAs(); the "${mode}" presentation was not declared and ` +
+        'invalid-present-as',
+        `the subagent scope exposes a non-callable tools.presentAs; the "${mode}" presentation was not declared and ` +
           `that worker keeps the native tool surface`,
       )
       return
@@ -403,6 +455,72 @@ export function apply(ctx, config) {
     }
   }
 
+  /**
+   * DSH 0.3 路径：在 worker 自己的 scope 上安装 `PtcToolRegistry` 根。
+   *
+   * `mountRoot()` 用 `agent.ctx.tools.setRoot()` 替换该 scope 的根，同时注册
+   * `tools:ptc-only` / `tools:sdk` 两段提示词；其 effect 由 worker 自己的 ctx
+   * 持有，随 agent 销毁。这里绝不能把根装到父级或 presets 公共 scope 上。
+   *
+   * @param agent - 已由 descriptor 确认属于本模式的子代理。
+   * @param mode - 当前只可能是 `ptc`。
+   * @returns 一个永不 reject 的 Promise；失败只记日志并保留原生工具面。
+   */
+  const declareRootRegistryPresentation = (agent, mode) => {
+    const existing = pending.get(agent)
+    if (existing !== undefined) return existing
+    const task = (async () => {
+      try {
+        const module = await loadPtcRegistryModule(ctx, config)
+        const PtcToolRegistry = module?.PtcToolRegistry
+        if (typeof PtcToolRegistry !== 'function') {
+          refused.add(agent)
+          noteCollapseSkipped(
+            'no-ptc-registry',
+            `module "${PTC_REGISTRY_PACKAGE}" did not export PtcToolRegistry; the "${mode}" presentation ` +
+              `was not declared and that worker keeps the native tool surface`,
+          )
+          return
+        }
+        const registry = new PtcToolRegistry(agent.ctx, { name: 'run_code', host: 'bound' })
+        if (typeof registry?.mountRoot !== 'function') {
+          refused.add(agent)
+          noteCollapseSkipped(
+            'no-ptc-registry',
+            `PtcToolRegistry from "${PTC_REGISTRY_PACKAGE}" exposed no mountRoot(); the "${mode}" presentation ` +
+              `was not declared and that worker keeps the native tool surface`,
+          )
+          return
+        }
+        const disposer = registry.mountRoot()
+        declared.add(agent)
+        if (typeof disposer !== 'function') {
+          warn(
+            `PtcToolRegistry.mountRoot() returned no disposer for a subagent scope; the root may outlive its agent`,
+          )
+        }
+        try {
+          ctx.logger?.info?.(
+            `dsh-multitask: subagent scope mounted the PTC root registry — its tool surface is collapsed to run_code + the generated SDK [${PTC_COLLAPSE_ENGAGED}]`,
+          )
+        } catch {
+          // 日志失败不影响已挂载的根。
+        }
+      } catch (error) {
+        refused.add(agent)
+        noteCollapseSkipped(
+          'ptc-registry-threw',
+          `declaring the "${mode}" presentation through "${PTC_REGISTRY_PACKAGE}" was declined: ` +
+            `${error instanceof Error ? error.message : String(error)} — that worker keeps the native tool surface`,
+        )
+      } finally {
+        pending.delete(agent)
+      }
+    })()
+    pending.set(agent, task)
+    return task
+  }
+
   // ── 主路径（也是本模块唯一的路径）──
   //
   // 时机理由与 coordinator-guard 完全相同：`SystemPrompt.assemble()` 先收集工具提供方
@@ -423,10 +541,13 @@ export function apply(ctx, config) {
       // 路径实际上不可达；但让承诺在结构上成立，比依赖「宿主不会那样调用」更可靠。
       // 取到 undefined 同样安全：`isDelegatedChild` 用可选链读 header，对
       // undefined / null 一律返回 false，整段随之静默跳过（下面的用例锁住了这点）。
-      declarePresentation(payload?.agent)
+      // 旧宿主分支同步返回 undefined；0.3 的根注册表分支返回 Promise，故意把它
+      // 交还给 Cordis 的 serial 调度器，让子代理创建等到 mountRoot() 完成。
+      return declarePresentation(payload?.agent)
     } catch (error) {
       // 兜底：本模块的任何意外都不得影响会话创建。
       warn(`handling agent/created for the presentation failed: ${error instanceof Error ? error.message : String(error)}`)
+      return undefined
     }
   })
 }

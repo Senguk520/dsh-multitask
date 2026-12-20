@@ -324,6 +324,22 @@ function visibleToolNames(ctx, agent) {
   }
 
   for (const tools of candidates) {
+    // DSH 0.3.x：`getAll(scope)` 取代已移除的 `schemas()/sdkSchemas()` 成为公开读取面。
+    if (typeof tools?.getAll === 'function') {
+      try {
+        const definitions = tools.getAll(agent)
+        if (Array.isArray(definitions)) {
+          const names = []
+          for (const definition of definitions) {
+            const toolName = definition?.name
+            if (typeof toolName === 'string' && toolName !== '') names.push(toolName)
+          }
+          if (names.length > 0) return names
+        }
+      } catch {
+        // 换下一个来源；读不到不是致命错误。
+      }
+    }
     for (const method of ['schemas', 'sdkSchemas']) {
       if (typeof tools?.[method] !== 'function') continue
       try {
@@ -460,6 +476,34 @@ function withoutUnlistedTools(assembly, allowed, hidden) {
 }
 
 /**
+ * DSH 0.3 的 filtered NativeToolRegistry 能连 Agent own 层一起过滤；restrict
+ * 只约束继承面。动态导入官方实现；旧宿主不走这里。`nativeRegistryLoader`
+ * 仅用于进程内回归测试注入替身。
+ */
+async function loadNativeRegistryModule(ctx, config) {
+  if (typeof config?.nativeRegistryLoader === 'function') return await config.nativeRegistryLoader()
+  try {
+    return await import('@deepseek-ai/dsh-tool-registry-native')
+  } catch (directError) {
+    const loader = ctx?.loader ?? (() => {
+      try {
+        return ctx?.get?.('loader')
+      } catch {
+        return undefined
+      }
+    })()
+    if (typeof loader?.import === 'function') {
+      try {
+        return await loader.import('@deepseek-ai/dsh-tool-registry-native')
+      } catch {
+        // 保留直接导入的原始错误，便于日志定位。
+      }
+    }
+    throw directError
+  }
+}
+
+/**
  * 装载只读守卫：把带 `[multitask-mode:minimal]` 标记的子代理 scope 收窄成真只读。
  *
  * @param ctx - preset scope 的插件上下文（限制会挂在目标 agent 自己的 scope 上）。
@@ -514,6 +558,54 @@ export function apply(ctx, config) {
         warn(`lifting an earlier read-only restriction failed: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
+  }
+
+  /**
+   * 在 minimal worker 自己的 scope 上装 DSH 0.3 的 filtered NativeToolRegistry。
+   * 白名单包含只读 keep 集与 harness 传输名；它同时过滤 inherited 与 own 层，
+   * 因而能挡住 CUA 在 agent scope 上直接注册的 `cua_run_code`。导入或挂载失败
+   * 只告警（前面的 restrict allow 仍保护继承面），不拖垮 worker 创建。
+   */
+  const installFilteredRoot = (agent, allowed) => {
+    const tools = agent?.ctx?.tools
+    if (typeof tools?.setRoot !== 'function') {
+      warn('the minimal worker scope exposes no tools.setRoot(); scope-local tools cannot be masked by a filtered native root')
+      return Promise.resolve()
+    }
+    // 确保 live 有记录：若 release 在异步导入期间发生，完成后立即拆除刚装的根。
+    addCleanup(agent, () => {})
+    const task = (async () => {
+      try {
+        const module = await loadNativeRegistryModule(ctx, config)
+        const NativeToolRegistry = module?.NativeToolRegistry
+        if (typeof NativeToolRegistry !== 'function') throw new Error('module did not export NativeToolRegistry')
+        if (!live.has(agent)) return
+        const root = new NativeToolRegistry('dsh-multitask minimal read-only allowlist')
+        const filtered = {
+          register: root.register.bind(root),
+          include: root.include.bind(root),
+          get: (name, scope) => allowed.has(name) ? root.get(name, scope) : undefined,
+          getAll: scope => root.getAll(scope).filter(tool => allowed.has(tool.name)),
+        }
+        const dispose = tools.setRoot(filtered)
+        if (typeof dispose !== 'function') throw new Error('tools.setRoot() returned no disposer')
+        if (!live.has(agent)) {
+          dispose()
+          return
+        }
+        narrowed.add(agent)
+        addCleanup(agent, dispose)
+        ctx.logger?.info?.(
+          `dsh-multitask: filtered native root engaged for read-only worker — model may declare/call only ${allowed.size} allowlisted name(s)`,
+        )
+      } catch (error) {
+        warn(
+          `mounting the filtered read-only native root failed: ${error instanceof Error ? error.message : String(error)} — ` +
+            'restrict(allow) still protects inherited tools, but scope-local tools such as cua_run_code may stay visible',
+        )
+      }
+    })()
+    return task
   }
 
   /**
@@ -658,6 +750,44 @@ export function apply(ctx, config) {
     // 这一类」时会被整个跳过，而那正是本轮实测命中的情形。
     const catalogEngaged = engageCatalogFilter(agent, allowed)
 
+    // ── DSH 0.3.x：用持久 allow 白名单，而不是创建当刻的 deny 补集 ────────────
+    //
+    // 0.3 的 `restrict({ allow })` 在每次查询时判定；Web/CUA 等提供方可在
+    // agent/created 之后把工具加入该 Agent 的继承面（且 AgentToolRegistry.set
+    // 不发布 tools/change）。只按创建时可见集算 deny 会漏掉后来者：实测 minimal
+    // worker 首轮便带上了 `cua_run_code`。正向 allow 只放行本 worker 的只读名单，
+    // 后来追加但未列名的继承工具自动不可见；scope-local 工具仍由目录过滤兜底。
+    if (typeof tools.getAll === 'function') {
+      const allowInherited = []
+      const allowedSeen = new Set()
+      for (const toolName of visible) {
+        if (allowedSeen.has(toolName) || CATALOG_EXEMPT.includes(toolName)) continue
+        allowedSeen.add(toolName)
+        if (keep.has(toolName)) allowInherited.push(toolName)
+      }
+      try {
+        const dispose = tools.restrict({ allow: allowInherited })
+        narrowed.add(agent)
+        addCleanup(agent, dispose)
+        if (typeof dispose !== 'function') {
+          warn('the tool registry did not return a disposer for the read-only allowlist; it may outlive its agent')
+        }
+        ctx.logger?.info?.(
+          `dsh-multitask: read-only worker allowlist engaged — retained ${allowInherited.length} inherited tool(s): ` +
+            `${allowInherited.sort().join(', ') || '(none)'}` +
+            `${catalogEngaged ? ' (plus a catalog-level filter for tools that cannot be restricted)' : ''}`,
+        )
+      } catch (error) {
+        warn(
+          `engaging the read-only allowlist failed: ${error instanceof Error ? error.message : String(error)} — ` +
+            'that worker keeps every tool the composition registered. There is no static tool filter behind this ' +
+            'module — DSH 0.2.1-rc.2 removed the delegation row\'s toolFilter field. ' +
+            '[MINIMAL-NARROW-SKIPPED reason=restrict-threw]',
+        )
+      }
+      return installFilteredRoot(agent, allowed)
+    }
+
     // 差集为空时**不要**调 `restrict()`：`allow`/`deny` 全空会抛
     // `tools.restrict({}) is a no-op`。走到这里说明该 worker 的可见面本来就已经
     // 只剩允许集了 —— 那正是我们想要的状态，继承面上无事可做。
@@ -710,7 +840,9 @@ export function apply(ctx, config) {
       // 绕过下面这个 catch —— 而本模块对外的承诺是「任何意外都不得影响会话创建」。
       // 取到 undefined 同样安全：`isDelegatedChild` 用可选链读 header，
       // 对 undefined / null 一律返回 false，整段随之静默跳过。
-      narrow(payload?.agent)
+      // 0.3 的 filtered NativeToolRegistry 异步导入；把它返回给 Cordis serial，
+      // 让 worker 创建等到根挂载完成再放行首个模型步骤。旧宿主同步返回 undefined。
+      return narrow(payload?.agent)
     } catch (error) {
       // 兜底：本模块的任何意外都不得影响会话创建。
       warn(`handling agent/created for the read-only narrowing failed: ${error instanceof Error ? error.message : String(error)}`)

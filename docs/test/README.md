@@ -60,6 +60,7 @@ node docs/test/compaction-settings.mjs
 node docs/test/guard-mode-isolation-regression.mjs
 node docs/test/workspace-acl-rules.mjs
 node docs/test/subagent-mode-marker-source.mjs
+node docs/test/dsh-0.3-compat.mjs
 ```
 
 每条都应当 **exit 0**，末尾会打印自己的用例数/断言数。

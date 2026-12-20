@@ -2783,8 +2783,10 @@ export function buildPlugins(options) {
 
     // ── ★ 多模式子代理：PTC 呈现 ──────────────────────────────────────────────
     //
-    // 只做一件事：把带 `[multitask-mode:ptc]` 标记的子代理 scope 声明为
-    // `presentAs('ptc')`，让它的工具面塌缩成「run_code + 一份生成的 SDK」。
+    // 只做一件事：把带 PTC 标记/ provider 的子代理 scope 切成 PTC 呈现，让它的
+    // 工具面塌缩成「run_code + 一份生成的 SDK」。旧宿主调用 presentAs('ptc')；
+    // DSH 0.3 删除该 API 后，subagent-mode 在 worker 自己的 scope 上实例化官方
+    // `PtcToolRegistry` 并 mountRoot()，走同一套作用域边界。
     //
     // 放在减震器**之前**只是为了阅读顺序（「说清楚有哪些 worker」在那之前），
     // 时机不依赖行的顺序：两者各自在 `agent/created` 窗口工作，且作用对象互斥 ——
