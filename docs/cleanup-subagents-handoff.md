@@ -8,18 +8,17 @@
 
 ---
 
-## 当前状态（2026-12-25）
+## 当前状态（2026-12-26）
 
-- **cleanup 代码尚未提交**：`lib/subagent-cleanup.js`、`skills/cleanup-subagents/SKILL.md`、`docs/cleanup-subagents-handoff.md` 仍是未跟踪文件；`lib/index.js`、`presets/multitask/coordinator-guard.mjs`、`presets/multitask/worker-guard.mjs`、`package.json` 及测试文件的改动只在工作区/索引，**没有 commit**。
-- **PR #10 已本地 FF 合入 main**：`main` 现在在 `625b6dc6837d5bd8bf3fd59bbad3bf43ef3b0e66`（PR 的两个提交 `1d5bb55`、`625b6dc`），领先 `dsh-multitask/main` 2 个提交；**未 push**。合并前 HEAD 为 `70d677d33b279352c0707f85e7b3038a27818c69`（v1.7.4）。
+- **cleanup 代码已提交并推送**：cleanup 提交 `776786cf7e2f86cfe7867dfb06f89111f202f043`（`lib/subagent-cleanup.js`、skill、测试镜像与本文档等）已在 `dsh-multitask/main`。PR #10 已由用户在 GitHub 合并（merge commit `b512e04`）；远端随后含自动发布提交 `be67a76`（1.7.5）与 `d10c746`（1.7.6，`chore(release): bump version to 1.7.6`）。本地 `main` 已用 `git merge --ff-only` 对齐 `d10c746`。此后任何 push 后 `.github/workflows/bump.yml` 仍可能自动追加 `chore(release): bump version to x.y.z` 提交，属正常现象。
+- **2026-12-26 修复注册服务名 bug**：`lib/subagent-cleanup.js` 的 `registerSubagentCleanup` 原来写的是 `ctx.inject(['tools', 'subagents', 'workspaces', 'agents'], ...)` 并读取 `child.workspaces`；宿主真实 Cordis 服务名是 `workspaceRegistry`（`E:\dsh-multitask\.tmp-asar\pkgs\dsh-workspace\src\index.ts:211` 为 `super(ctx, 'workspaceRegistry')`，`:360` 为 `archivedSessionIds` getter，`:381` 为 `archiveSession`），`workspaces` 只是浏览器客户端 `dsh-api-workspace-controller` 的服务名。因此宿主侧 inject 回调永不触发，`tools.register` 从未执行，工具未注册且日志无警告。现改为注入 `workspaceRegistry`，并以 `child.workspaceRegistry` 作为工具工厂的 `workspaces` 内部参数。同时新增 C9 注册路径回归测试并镜像到 `docs/test/subagent-cleanup.mjs`（两份仅 import 路径不同）。
+- **测试结果（2026-12-26）**：`test/subagent-cleanup.mjs` 9/9（C1–C9，含 C9）；`docs/test/subagent-cleanup.mjs` 9/9；`test/repo-consistency.mjs` 53/53；`docs/test/repo-consistency.mjs` 53/53；`docs/test/dsh-0.3-compat.mjs` 9/9；`docs/test/worker-guard.mjs` 9/9；`node --check lib/subagent-cleanup.js` 通过。C9 判别力已验证：用修复前的 `lib/subagent-cleanup.js`（`git show HEAD` 临时副本）跑新测试为 8/9、C9 FAIL（`注入依赖必须包含 workspaceRegistry：tools,subagents,workspaces,agents`）。已知既有失败与本次无关、未修改被测代码：`docs/test/compaction-settings.mjs` 23/24（C7a golden 指纹不符）；`docs/test/task-key.mjs` 20 组 / 14 过 / 6 失败（T2、T2b、T5、T5b、A2、A3）。
 - **协调者保留集（`DEFAULT_KEEP`）27 个名字** = 原 21 + `cleanup_subagents` + `timeline_tree` / `timeline_tasks` / `timeline_pull` / `timeline_read` / `timeline_reply`；G3 标题与失败文案都写「期望 27 个」。
 - **worker 黑名单 6 项**：`cleanup_subagents`、`subagent`、`subagent_fork`、`subagent_minimal`、`subagent_ptc`、`subagent_preset`；W1 标题已改为按 `UNUSABLE.length` 显示 6 个。PR 的 0.3 `restrict()` 分支保留，`cleanup_subagents` 在两种宿主上都进 deny。
-- **合并冲突**：唯一应用冲突是 `docs/test/repo-consistency.mjs` 的 G3 保留集断言；`package.json`、`presets/multitask/worker-guard.mjs` 的冲突是本地 CRLF 整文件行尾差异造成的伪冲突，已按语义解决（分别恢复 `"skills"` 与 `cleanup_subagents` 黑名单项），并统一为 LF。
-- **测试结果（2026-12-25）**：`test/subagent-cleanup.mjs` 8/8；`test/repo-consistency.mjs` 53/53（G3 期望 27）；`test/worker-guard.mjs` 9/9；`docs/test/subagent-cleanup.mjs` 8/8；`docs/test/repo-consistency.mjs` 53/53；`docs/test/worker-guard.mjs` 9/9；`docs/test/dsh-0.3-compat.mjs` 9/9；`docs/test/timeline-worker-reporting.mjs` 2/2；`docs/test/coordinator-prompt-contract.mjs` 17/17。已知既有失败（与本次无关，未修改被测代码）：`docs/test/compaction-settings.mjs` 23/24（C7a golden 指纹不符）；`docs/test/task-key.mjs` 20 组 / 14 过 / 6 失败（T2、T2b、T5、T5b、A2、A3）。
-- **宿主 DSH 版本仍是 0.2.2-rc.5**（读自 `D:\DSH\resources\app.asar\dsh\package.json`）。**宿主未重启**；当前根会话工具列表仍没有 `cleanup_subagents`，尚未在真实会话/UI 验收。
-- **实际 profile 尚未确认**：web 与 desktop 两套都在。Web 的 `dsh-multitask` 安装副本已于 2026-12-25 同步：26 个文件（lib 4、presets/multitask 14、根/文档 7、skills 1）与仓库 SHA256 26/26 一致；同步前旧版 1.7.4 已完整备份到 `C:\Users\Senguk\.dsh\profiles\web\node_modules\.dsh-multitask.backup-pr10-20261225-231848`（30 文件，逐文件大小一致），旧备份 `.backup-cleanup-20261215-165758` 保留；安装副本已通过 `node --check`（`lib/index.js`、`lib/subagent-cleanup.js`、`presets/multitask/coordinator-guard.mjs`、`presets/multitask/worker-guard.mjs`）。desktop 的 `node_modules\dsh-multitask` 仍是指向 `E:\dsh-multitask` 的 Junction，8 个关键文件哈希与仓库一致。
-- **Better Sidebar 补丁与备份**：Web 与 desktop 的 `dsh-better-sidebar\lib\client.js` 是同一硬链接文件（同一 File ID，1,803,508 字节，SHA256 `fccbfe1e...`），两处均有 3 处 `dsh-multitask archive filter` 且 `node --check` 通过；Web 的 `client.js.dsh-multitask.bak` 是未打补丁的原版（1,803,069 字节，SHA256 `c5f6a461...`，0 处标记），已覆盖两处，desktop 无需另建 `.bak`。
-- 同步完成后仍需用户重启宿主并确认实际提供 GUI 的是哪个 profile；当前根会话工具列表仍没有 `cleanup_subagents`，真实会话/UI 验收尚未完成。
+- **合并冲突（2026-12-25 记录）**：唯一应用冲突是 `docs/test/repo-consistency.mjs` 的 G3 保留集断言；`package.json`、`presets/multitask/worker-guard.mjs` 的冲突是本地 CRLF 整文件行尾差异造成的伪冲突，已按语义解决（分别恢复 `"skills"` 与 `cleanup_subagents` 黑名单项），并统一为 LF。
+- **宿主未重启，等待 desktop 重启后验收**：当前根会话工具列表仍没有 `cleanup_subagents`，尚未在真实会话/UI 验收；需用户**完全重启 desktop 应用（不是刷新页面）**后再验收。若日志出现 `SUBAGENT-CLEANUP-ENGAGED` 且工具列表出现 `cleanup_subagents`，即修复生效。宿主 DSH 版本 2026-12-25 记录为 0.2.2-rc.5。
+- **实际 profile 尚未确认**：web 与 desktop 两套都在。desktop 的 `node_modules\dsh-multitask` 是指向 `E:\dsh-multitask` 的 Junction，重启即读到仓库源码。Web 的 `dsh-multitask` 安装副本 2026-12-25 已同步 26 个文件（lib 4、presets/multitask 14、根/文档 7、skills 1；SHA256 26/26 一致），旧版 1.7.4 备份在 `C:\Users\Senguk\.dsh\profiles\web\node_modules\.dsh-multitask.backup-pr10-20261225-231848`，旧备份 `.backup-cleanup-20261215-165758` 保留；2026-12-26 **只**把修复后的 `lib/subagent-cleanup.js` 复制到 Web profile 并校验 SHA256 与仓库一致（`0B9ECFAFA6ED07B3651592BA3E55DA6D73EE64DDE7F0B76DA17663F5DE8214B5`），其它文件未动。
+- **Better Sidebar 补丁与备份**：Web 与 desktop 的 `dsh-better-sidebar\lib\client.js` 是同一硬链接文件（同一 File ID，1,803,508 字节，SHA256 `fccbfe1e...`），两处均有 3 处 `dsh-multitask archive filter` 且 `node --check` 通过；Web 的 `client.js.dsh-multitask.bak` 是未打补丁的原版（1,803,069 字节，SHA256 `c5f6a461...`，0 处标记），已覆盖两处，desktop 无需另建 `.bak`。2026-12-26 未修改 Better Sidebar。
 
 ---
 
@@ -92,20 +91,20 @@ workspaceRegistry.archivedSessionIds
 
 | 文件 | 状态 | 作用 |
 |---|---|---|
-| `lib/subagent-cleanup.js` | 新增（未提交） | `cleanup_subagents` 工具的完整实现、参数校验、归档逻辑、输出 schema |
-| `lib/index.js` | 修改（未提交） | 动态 import 清理模块；在插件 `apply()` 中调用 `registerSubagentCleanup(ctx, warn)` |
-| `presets/multitask/coordinator-guard.mjs` | 修改（未提交） | 把 `cleanup_subagents` 加入协调者 `DEFAULT_KEEP`（现约第 189 行）；PR 的 5 个 `timeline_*` 与 0.3 兼容保留 |
-| `presets/multitask/worker-guard.mjs` | 修改（未提交） | 把 `cleanup_subagents` 加入 worker 的 `UNUSABLE_IN_WORKERS`（约第 115 行）；保留 PR 的 0.3 `restrict()` 分支 |
-| `skills/cleanup-subagents/SKILL.md` | 新增（未提交） | 模型触发说明与调用规范 |
-| `package.json` | 修改（未提交） | `files` 加入 `"skills"`；PR 的 DSH 0.3 版本/引擎/peer 声明保留 |
-| `test/subagent-cleanup.mjs` | 新增（仅本地） | 8 个聚焦用例 C1–C8；`test/` 被 `.gitignore` 忽略，不入库 |
-| `docs/test/subagent-cleanup.mjs` | 新增 | 上述测试的公开镜像（仅 `../lib/` → `../../lib/` 路径差异；fake services，不依赖机器） |
-| `test/repo-consistency.mjs` | 修改（仅本地） | G3 保留集 27 个名字 |
-| `test/worker-guard.mjs` | 修改（仅本地） | worker 黑名单 6 项；W1 标题按 `UNUSABLE.length` 显示 |
-| `docs/test/repo-consistency.mjs` | 修改 | 与 `test/` 同步 G3 为 27 个名字（PR 的 5 个 `timeline_*` + 本地 `cleanup_subagents`） |
-| `docs/test/worker-guard.mjs` | 修改 | 同 `test/` 版本；W1 标题、6 项黑名单 |
-| `docs/test/README.md` | 修改 | 「怎么跑」列表加入 `node docs/test/subagent-cleanup.mjs` |
-| `docs/cleanup-subagents-handoff.md` | 新增/更新 | 本文档 |
+| `lib/subagent-cleanup.js` | 已提交（776786c；2026-12-26 修复注册服务名） | `cleanup_subagents` 工具的完整实现、参数校验、归档逻辑、输出 schema |
+| `lib/index.js` | 已提交（776786c） | 动态 import 清理模块；在插件 `apply()` 中调用 `registerSubagentCleanup(ctx, warn)` |
+| `presets/multitask/coordinator-guard.mjs` | 已提交（776786c） | 把 `cleanup_subagents` 加入协调者 `DEFAULT_KEEP`（现约第 189 行）；PR 的 5 个 `timeline_*` 与 0.3 兼容保留 |
+| `presets/multitask/worker-guard.mjs` | 已提交（776786c） | 把 `cleanup_subagents` 加入 worker 的 `UNUSABLE_IN_WORKERS`（约第 115 行）；保留 PR 的 0.3 `restrict()` 分支 |
+| `skills/cleanup-subagents/SKILL.md` | 已提交（776786c） | 模型触发说明与调用规范 |
+| `package.json` | 已提交（776786c；版本号由后续 release 提交更新） | `files` 加入 `"skills"`；PR 的 DSH 0.3 版本/引擎/peer 声明保留 |
+| `test/subagent-cleanup.mjs` | 仅本地（ignored；2026-12-26 增 C9） | 9 个聚焦用例 C1–C9；`test/` 被 `.gitignore` 忽略，不入库 |
+| `docs/test/subagent-cleanup.mjs` | 已提交（776786c；2026-12-26 同步 C9） | 上述测试的公开镜像（仅 `../lib/` → `../../lib/` 路径差异；fake services，不依赖机器） |
+| `test/repo-consistency.mjs` | 仅本地 | G3 保留集 27 个名字 |
+| `test/worker-guard.mjs` | 仅本地 | worker 黑名单 6 项；W1 标题按 `UNUSABLE.length` 显示 |
+| `docs/test/repo-consistency.mjs` | 已提交（776786c） | 与 `test/` 同步 G3 为 27 个名字（PR 的 5 个 `timeline_*` + 本地 `cleanup_subagents`） |
+| `docs/test/worker-guard.mjs` | 已提交（776786c） | 同 `test/` 版本；W1 标题、6 项黑名单 |
+| `docs/test/README.md` | 已提交（776786c） | 「怎么跑」列表加入 `node docs/test/subagent-cleanup.mjs` |
+| `docs/cleanup-subagents-handoff.md` | 已提交（776786c；2026-12-26 更新） | 本文档 |
 
 **仓库卫生（2026-12-25）**：`package.json`、`presets/multitask/worker-guard.mjs`、`docs/test/worker-guard.mjs`、`test/worker-guard.mjs` 本次由 CRLF 统一为 LF；此前工作区的 CRLF 会让 `git diff` 出现整文件噪声，也是 `git stash pop` 时 `package.json`、`presets/multitask/worker-guard.mjs` 产生伪冲突的原因。
 
@@ -114,6 +113,8 @@ workspaceRegistry.archivedSessionIds
 ### 4.2 已安装到 Web profile
 
 > **2026-12-15 首次安装记录 + 2026-12-25 二次同步已完成**。2026-12-25 已从仓库覆盖同步 26 个文件（lib 4、presets/multitask 14、根/文档 7、skills 1），同步后 26/26 SHA256 与仓库一致；旧安装包已有 `lib/subagent-cleanup.js`、`skills/cleanup-subagents/SKILL.md` 且与仓库一致；相对旧版备份变化的 17 个文件 = PR #10 的 13 个 + 旧安装包既有落后 4 个（`LICENSE`、`interrupt-before-send.mjs`、`preset-dispatch.mjs`、`workspace-acl.mjs`）。安装副本 `node --check` 通过（`lib/index.js`、`lib/subagent-cleanup.js`、`presets/multitask/coordinator-guard.mjs`、`presets/multitask/worker-guard.mjs`）。同步前旧版 1.7.4 已完整备份，原 2026-12-15 备份保留；以下首次安装路径与清单继续保留备查。
+
+**2026-12-26 三次同步（仅注册服务名修复）**：只把修复后的 `lib/subagent-cleanup.js` 覆盖到 Web profile 的 `C:\Users\Senguk\.dsh\profiles\web\node_modules\dsh-multitask\lib\subagent-cleanup.js`，SHA256 与仓库一致（`0B9ECFAFA6ED07B3651592BA3E55DA6D73EE64DDE7F0B76DA17663F5DE8214B5`），并已 `node --check` 通过；其它文件未动。desktop 的 `dsh-multitask` 是指向 `E:\dsh-multitask` 的 Junction，自动读到仓库源码。
 
 目标目录：
 
@@ -262,10 +263,11 @@ node --check 'C:\Users\Senguk\.dsh\profiles\web\node_modules\dsh-better-sidebar\
 `E:\dsh-multitask\lib\subagent-cleanup.js`：
 
 - `archivedIdsOf(workspaces)`：第 181 行。同时兼容：
-  - 宿主服务 getter：`workspaces.archivedSessionIds`
+  - 宿主服务 getter：`workspaceRegistry.archivedSessionIds`（调用时参数名仍是 `workspaces`）
   - 客户端式快照：`workspaces.list.getSnapshot().archivedSessionIds`
-- `createSubagentCleanupTool(services)`：第 295 行。
-- `registerSubagentCleanup(ctx, warn)`：第 407 行，使用 `ctx.inject(['tools','subagents','workspaces','agents'])` 延迟注册。
+- `createSubagentCleanupTool(services)`：第 296 行；内部参数名保留 `workspaces` 作为兼容名。
+- `registerSubagentCleanup(ctx, warn)`：第 412 行；使用 `ctx.inject(['tools', 'subagents', 'workspaceRegistry', 'agents'])` 延迟注册（第 418 行），回调里把 `child.workspaceRegistry` 作为 `workspaces` 传给工具工厂（第 429 行）。
+- 服务名依据：`E:\dsh-multitask\.tmp-asar\pkgs\dsh-workspace\src\index.ts:211`（`super(ctx, 'workspaceRegistry')`）、`:360`（`archivedSessionIds` getter）、`:381`（`archiveSession`）。`workspaces` 只是浏览器客户端 `dsh-api-workspace-controller` 的服务名，不能用于宿主 `ctx.inject`。
 
 `E:\dsh-multitask\lib\index.js`：
 
@@ -339,8 +341,9 @@ Skill 的执行规则：
 
 ### 7.2 安装同步状态与剩余未完成项
 
-- **Web 与 desktop 两处安装副本均已与仓库一致**：Web 已于 2026-12-25 同步 26 个文件，26/26 SHA256 一致；desktop 的 `dsh-multitask` 通过 Junction 指向 `E:\dsh-multitask`，8 个关键文件哈希一致。
-- **宿主进程尚未重启**。`cleanup_subagents` 是宿主插件注册的工具，浏览器刷新不会重新加载 `lib/index.js`；需要重启 DSH 宿主进程（Web 或桌面应用）。
+- **注册服务名 bug 已修复，等待 desktop 重启后验收**：`registerSubagentCleanup` 已改为注入宿主服务 `workspaceRegistry`（原 `workspaces` 是客户端服务名，导致 inject 回调不触发、工具未注册且无警告）；C9 覆盖注册路径，详见 §7.4。
+- **Web 与 desktop 两处安装副本均已与仓库一致**：Web 已于 2026-12-25 同步 26 个文件，26/26 SHA256 一致；2026-12-26 仅同步修复后的 `lib/subagent-cleanup.js`（SHA256 一致）；desktop 的 `dsh-multitask` 通过 Junction 指向 `E:\dsh-multitask`，自动读到仓库源码。
+- **宿主进程尚未重启**。`cleanup_subagents` 是宿主插件注册的工具，浏览器刷新不会重新加载 `lib/index.js`；需要完全重启 DSH desktop 应用（或对应宿主进程）。
 - **实际提供 GUI 的 profile（web / desktop）尚未确认**。
 - **尚未在真实 84 个子代理的会话里跑过 `dry_run`**。
 - **尚未在真实 UI 里确认卡片消失**。
@@ -370,10 +373,50 @@ Skill 的执行规则：
 
 ---
 
+## 7.4 2026-12-26 注册服务名修复与复测
+
+**根因诊断**
+
+- `lib/subagent-cleanup.js` 的 `registerSubagentCleanup` 原来写的是 `ctx.inject(['tools', 'subagents', 'workspaces', 'agents'], ...)`，回调内读取 `child.workspaces`。
+- 宿主真实 Cordis 服务名是 `workspaceRegistry`：`E:\dsh-multitask\.tmp-asar\pkgs\dsh-workspace\src\index.ts:211` 为 `super(ctx, 'workspaceRegistry')`，`archivedSessionIds` getter 在第 360 行，`archiveSession(sessionId, options)` 在第 381 行。
+- `workspaces` 只是浏览器客户端 `dsh-api-workspace-controller` 的服务名。宿主侧没有 `workspaces` 服务，inject 的依赖集合永远不满足，回调不触发，`tools.register` 从未执行；因为不抛错，日志中也没有警告。旧测试只覆盖 `createSubagentCleanupTool` 的执行路径，未覆盖 `registerSubagentCleanup` 的注册路径，因此漏网。
+
+**修复**
+
+- `lib/subagent-cleanup.js`：`ctx.inject(['tools', 'subagents', 'workspaceRegistry', 'agents'], ...)`（第 418 行）；`workspaces: child.workspaceRegistry`（第 429 行）。
+- 保留 `createSubagentCleanupTool({ workspaces })` 的内部参数名，`archivedIdsOf` 继续同时兼容宿主 getter 与客户端快照；相关注释已更新为说明宿主服务是 `workspaceRegistry`、`workspaces` 仅为客户端服务名/内部兼容名。
+
+**C9 回归测试（注册路径）**
+
+- `test/subagent-cleanup.mjs` 新增 C9「注册路径：按宿主服务名 workspaceRegistry 注入并注册工具」，并镜像到 `docs/test/subagent-cleanup.mjs`（两份仅 import 路径 `../lib/subagent-cleanup.js` → `../../lib/subagent-cleanup.js` 不同）。
+- 伪 `ctx.inject` 模拟 Cordis 语义：只提供真实宿主服务集合 `{ tools, subagents, workspaceRegistry, agents }`（不提供 `workspaces`），仅当请求的每个依赖都存在时才调用回调。
+- 断言：注入依赖含 `workspaceRegistry`、不含 `workspaces`；无 warn；`tools.register` 调用 1 次且工具名为 `cleanup_subagents`；`logger.info` 记录 `SUBAGENT-CLEANUP-ENGAGED`；执行已注册工具确认 `workspaceRegistry.archiveSession` 归档已结束的 `done-a`、跳过 running 的 `running-b`，并正常读取 `workspaceRegistry.archivedSessionIds` getter。
+- 判别力验证：把新测试放到临时目录、配合 `git show HEAD:lib/subagent-cleanup.js` 的修复前版本运行，结果 `subagent-cleanup: 8/9 passed`、C9 FAIL：`注入依赖必须包含 workspaceRegistry：tools,subagents,workspaces,agents`；修复后 9/9。临时目录已删除，未污染仓库。
+
+**2026-12-26 复测结果**
+
+| 检查 | 结果 |
+|---|---|
+| `node --check lib/subagent-cleanup.js` | 通过 |
+| `node test/subagent-cleanup.mjs` | **9/9 passed**（C1–C9） |
+| `node docs/test/subagent-cleanup.mjs` | **9/9 passed** |
+| `node test/repo-consistency.mjs` | **53 通过，0 失败** |
+| `node docs/test/repo-consistency.mjs` | **53 通过，0 失败** |
+| `node docs/test/dsh-0.3-compat.mjs` | **9/9 passed** |
+| `node docs/test/worker-guard.mjs` | **9/9 通过** |
+
+**同步与推送**
+
+- Web profile：只把修复后的 `lib/subagent-cleanup.js` 复制到 `C:\Users\Senguk\.dsh\profiles\web\node_modules\dsh-multitask\lib\subagent-cleanup.js`，SHA256 与仓库一致；其它文件未动。desktop Junction 自动读到仓库源码。
+- 本地 main 先 FF 到远端 `d10c746`，再提交 2026-12-26 修复并普通 push 到 `dsh-multitask/main`（未 force）。推送后 `bump.yml` 可能再追加 release 提交，属正常现象。
+- 仍需用户完全重启 desktop 应用（不是刷新页面）后验收；若日志出现 `SUBAGENT-CLEANUP-ENGAGED`、工具列表出现 `cleanup_subagents` 即修复生效。
+
+---
+
 ## 8. 执行步骤（从当前状态继续）
 
-> **PR #10 已合入（2026-12-25）**：本地 `main` 已 FF 到 `625b6dc6837d5bd8bf3fd59bbad3bf43ef3b0e66`，未 push；`cleanup_subagents` 仍是未提交的工作区/索引改动。以下步骤从合并后的状态继续；期望计数改为：协调者保留集 **27** 个、`repo-consistency` 的 G3 期望 **27** 个名字、worker 黑名单 **6** 项。
-> 截至 2026-12-25：Web 与 desktop 两处安装副本均已与仓库一致（Web 已同步 26 个文件且 SHA256 26/26 一致；desktop 的 `dsh-multitask` 为指向 `E:\dsh-multitask` 的 Junction，关键文件哈希一致）。**重启宿主属于用户操作**，执行模型只做重启前后的核对与验收；仍需用户重启宿主并确认实际提供 GUI 的是 web 还是 desktop。
+> **截至 2026-12-26**：PR #10 已由用户在 GitHub 合并（merge commit `b512e04`）；cleanup 提交 `776786c` 已提交并 push；远端随后有自动发布提交 `be67a76`（1.7.5）与 `d10c746`（1.7.6），并已 FF 同步到本地 `main`。2026-12-26 的注册服务名修复（`workspaces` → `workspaceRegistry`）与 C9 回归测试已进入本地 `main` 并普通 push 到 `dsh-multitask/main`（未 force）。期望计数：协调者保留集 **27** 个、`repo-consistency` 的 G3 期望 **27** 个名字、worker 黑名单 **6** 项。
+> 2026-12-26：Web 只同步了修复后的 `lib/subagent-cleanup.js`（SHA256 与仓库一致）；desktop 的 `dsh-multitask` 为指向 `E:\dsh-multitask` 的 Junction。**重启宿主属于用户操作**，执行模型只做重启前后的核对与验收；仍需用户完全重启 desktop 应用并确认实际提供 GUI 的是哪个 profile。
 
 ### Step 0：确认工作区与安装副本
 
@@ -412,10 +455,10 @@ node docs\test\timeline-worker-reporting.mjs
 node docs\test\coordinator-prompt-contract.mjs
 ```
 
-期望（2026-12-25 实测）：
+期望（2026-12-26 实测）：
 
-- `test/`：cleanup 8/8；repo-consistency 53/53（G3 期望 27 个名字）；worker-guard 9/9（W1 6 个委派工具）
-- `docs/test/` 镜像：8/8、53/53、9/9
+- `test/`：cleanup 9/9（含 C9）；repo-consistency 53/53（G3 期望 27 个名字）；worker-guard 9/9（W1 6 个委派工具）
+- `docs/test/` 镜像：9/9（含 C9）、53/53、9/9
 - `dsh-0.3-compat` 9/9；`timeline-worker-reporting` 2/2；`coordinator-prompt-contract` 17/17
 - 已知既有失败、不属于本次验收：`docs/test/compaction-settings.mjs`（23/24，C7a）与 `docs/test/task-key.mjs`（20 组 / 14 过 / 6 失败）
 
@@ -437,10 +480,10 @@ node --check $p
 
 ### Step 3：重启宿主（用户操作）
 
-**重启宿主属于用户操作**，执行模型不自行启动/停止/重启进程。按用户实际启动方式重启 DSH Web 宿主。常见方式：
+**重启宿主属于用户操作**，执行模型不自行启动/停止/重启进程。本轮用户使用 desktop，需完全退出并重新打开 DSH desktop 应用（不是刷新页面）：
 
-- 关闭并重新打开 DSH 桌面应用；
-- 或停止当前 `dsh web` 进程后重新执行启动命令。
+- 关闭并重新打开 DSH desktop 应用；
+- 或若实际运行的是 `dsh web`，停止当前 `dsh web` 进程后重新执行启动命令。
 
 不要只刷新浏览器页面。重启后需要确认：
 
@@ -456,6 +499,7 @@ node --check $p
 2. 检查安装副本的 `lib/index.js` 是否包含 `registerSubagentCleanup`。
 3. 检查 DSH 日志里是否有 `subagent cleanup module failed to load`。
 4. 确认实际提供当前 GUI 的是哪个 profile（`web` 还是 `desktop`），以及它的安装副本是否与仓库一致。
+5. 确认安装副本的 `lib/subagent-cleanup.js` 中注入的是 `workspaceRegistry` 而不是 `workspaces`（2026-12-26 修复）。
 
 ### Step 4：在目标会话里 dry run
 
@@ -674,7 +718,7 @@ node --check $p
 
 | 现象 | 最可能原因 | 处理 |
 |---|---|---|
-| 重启后没有 `cleanup_subagents` | 宿主没真正重启 / 安装副本与仓库不一致 / 模块 import 失败 | 看宿主日志；核对 `lib/index.js` 和安装副本 hash |
+| 重启后没有 `cleanup_subagents` | 宿主没真正重启 / 安装副本与仓库不一致 / 模块 import 失败 / 曾因注入 `workspaces` 导致回调不触发（2026-12-26 已修复为 `workspaceRegistry`） | 看宿主日志是否有 `SUBAGENT-CLEANUP-ENGAGED`；核对 `lib/index.js`、`lib/subagent-cleanup.js` 和安装副本 hash；确认 inject 的是 `workspaceRegistry` |
 | `scanned=0` | 当前是子代理 / `listDescendants` 没返回 / root 解析错 | 用 `list_agents` 确认根；检查 `rootOf` |
 | `archiveSession` 报 active | `agents.get(id).status` 不是 running，但宿主活动 waterfall 仍认为活跃 | 等任务结束再跑；不要强停 |
 | `remaining` 不降 | 归档失败 / 读到旧 archived 集合 | 看 `failed[].reason`；确认 `archivedIdsOf` 读的是宿主 getter |
@@ -719,12 +763,12 @@ node --check $p
 
 ### 13.5 回滚 2026-12-25 的 PR #10 本地合并与工作区改动
 
-- **合并前 HEAD**：`70d677d33b279352c0707f85e7b3038a27818c69`。main 只做了 FF；需要回滚时由用户确认后执行 `git reset --keep 70d677d`（不要用会丢工作区的 hard reset，尚未执行）。
+- **合并前 HEAD（历史）**：`70d677d33b279352c0707f85e7b3038a27818c69`。当时 main 只做了 FF；该 reset 未执行，当前远端已含后续提交，回滚已推送内容请用 `git revert`（不要 force push）。
 - **WIP 备份目录**：`E:\dsh-multitask\.tmp-pr10-wip\`（被 `.gitignore` 的 `.tmp-*` 忽略）——含合并前 `git diff --binary` 的 `wip.patch`、`status.txt`、`diffstat.txt`、`subagent-cleanup.js`、`cleanup-subagents-handoff.md`、`skills/`。
 - **Web 安装副本同步前备份（2026-12-25）**：`C:\Users\Senguk\.dsh\profiles\web\node_modules\.dsh-multitask.backup-pr10-20261225-231848`（30 文件 / 10 目录 / 1,687,721 字节，逐文件大小一致；内容为同步前的 1.7.4 安装副本）。回滚安装副本时从该目录按相对路径复制回 `C:\Users\Senguk\.dsh\profiles\web\node_modules\dsh-multitask`；2026-12-15 旧备份 `C:\Users\Senguk\.dsh\profiles\web\node_modules\dsh-multitask\.backup-cleanup-20261215-165758` 仍保留，可按需回滚到更早状态。
 - **Better Sidebar 回滚点**：`C:\Users\Senguk\.dsh\profiles\web\node_modules\dsh-better-sidebar\lib\client.js.dsh-multitask.bak` 是未打补丁的原版（1,803,069 字节，SHA256 `c5f6a461...`，0 处标记）。Web 与 desktop 的 `client.js` 是同一硬链接文件，因此这一个 `.bak` 同时覆盖两处，desktop 无需另建。
 - **stash**：`stash@{0}`（`On main: pre-pr10-cleanup-wip`）仍保留。`git stash pop` 因冲突未删除它，内含合并前完整 WIP（CRLF 原样）；确认不再需要时由用户自行处理。
-- **远端**：未 push，远端 `dsh-multitask/main` 仍在 `70d677d`，不受本次本地合并影响。
+- **远端（2026-12-26 更新）**：上述本地改动后来均已提交并 push。远端 `dsh-multitask/main` 现包含 PR #10 合并（`b512e04`）、cleanup 提交（`776786c`）、自动发布提交 `be67a76`（1.7.5）/ `d10c746`（1.7.6）以及 2026-12-26 的注册修复提交。已推送内容不要用 reset 改写；如需回滚请 `git revert` 对应提交。
 
 ---
 

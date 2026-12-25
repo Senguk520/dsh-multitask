@@ -2,15 +2,20 @@
  * Focused tests for the host-side `cleanup_subagents` tool.
  *
  * These tests use fake services and exercise the exact production execution
- * path (`createSubagentCleanupTool`) without booting Cordis. They pin down the
- * two behaviours that are easiest to get wrong:
+ * path (`createSubagentCleanupTool`) and registration path
+ * (`registerSubagentCleanup`) without booting Cordis. They pin down the
+ * behaviours that are easiest to get wrong:
  *   - running agents are skipped, never archived;
- *   - a delegated child is refused, so it cannot archive its siblings.
+ *   - a delegated child is refused, so it cannot archive its siblings;
+ *   - registration injects the real host service name `workspaceRegistry`
+ *     (not the browser-side `workspaces` name), otherwise the callback never
+ *     fires and the tool is silently never registered.
  */
 
 import {
   TOOL_NAME,
   createSubagentCleanupTool,
+  registerSubagentCleanup,
 } from '../../lib/subagent-cleanup.js'
 
 const results = []
@@ -167,6 +172,83 @@ async function run() {
       assert(rejected, `参数 ${JSON.stringify(args)} 应被拒绝`)
     }
     assert(tool.name === TOOL_NAME, '工具名必须与常量一致')
+  })
+
+  await test('C9 注册路径：按宿主服务名 workspaceRegistry 注入并注册工具', async () => {
+    const archived = new Set()
+    const archiveLog = []
+    const rows = [row('done-a'), row('running-b')]
+    const workspaceRegistry = {
+      get archivedSessionIds() {
+        return [...archived]
+      },
+      async archiveSession(id, request) {
+        archiveLog.push({ id, request })
+        archived.add(id)
+      },
+    }
+    const subagents = {
+      rootOf: (agent) => agent.root ?? agent,
+      async listDescendants(rootId) {
+        assert(rootId === 'root', `unexpected root id: ${rootId}`)
+        return rows
+      },
+    }
+    const agents = {
+      get: (id) => (id === 'running-b' ? { status: 'running' } : { status: 'inactive' }),
+    }
+    const registered = []
+    const tools = {
+      register(tool) {
+        registered.push(tool)
+        return () => {}
+      },
+    }
+    const infos = []
+    const warnings = []
+    const logger = {
+      info: (message) => infos.push(String(message)),
+      warn: (message) => warnings.push(String(message)),
+    }
+    // Host Cordis services only: the browser-side client name `workspaces`
+    // is intentionally absent, exactly as in the desktop host.
+    const services = { tools, subagents, workspaceRegistry, agents }
+    const requests = []
+    const ctx = {
+      logger,
+      inject(deps, callback) {
+        requests.push(deps)
+        if (deps.every(dep => Object.prototype.hasOwnProperty.call(services, dep))) {
+          callback({ ...services, logger })
+        }
+      },
+    }
+
+    registerSubagentCleanup(ctx, message => warnings.push(String(message)))
+
+    assert(requests.length === 1, `ctx.inject 应被调用 1 次，实际 ${requests.length}`)
+    const deps = requests[0]
+    assert(Array.isArray(deps), 'ctx.inject 的依赖列表应为数组')
+    assert(deps.includes('workspaceRegistry'), `注入依赖必须包含 workspaceRegistry：${deps.join(',')}`)
+    assert(!deps.includes('workspaces'), `注入依赖不能包含客户端服务名 workspaces：${deps.join(',')}`)
+    assert(warnings.length === 0, `注册不应产生警告：${warnings.join('; ')}`)
+    assert(registered.length === 1, `tools.register 应被调用 1 次，实际 ${registered.length}`)
+    assert(registered[0]?.name === TOOL_NAME, `注册的工具名应为 ${TOOL_NAME}，实际 ${registered[0]?.name}`)
+    assert(
+      infos.some(line => line.includes('SUBAGENT-CLEANUP-ENGAGED')),
+      `logger.info 应记录 SUBAGENT-CLEANUP-ENGAGED：${infos.join('; ')}`,
+    )
+
+    if (registered.length !== 1) return
+    const value = await registered[0].execute({}, { agent: { id: 'root' } })
+    assert(value.cleaned === 1, `cleaned 应为 1，实际 ${value.cleaned}`)
+    assert(value.skippedRunning === 1, `skippedRunning 应为 1，实际 ${value.skippedRunning}`)
+    assert(
+      archiveLog.length === 1 && archiveLog[0].id === 'done-a',
+      `只应归档 done-a，实际 ${archiveLog.map(entry => entry.id).join(',')}`,
+    )
+    assert(archived.has('done-a') && !archived.has('running-b'), '已结束子代理应归档，运行中的子代理应跳过')
+    assert(workspaceRegistry.archivedSessionIds.includes('done-a'), 'archivedSessionIds getter 应返回已归档会话')
   })
 
   const failed = results.filter(result => !result.ok)
