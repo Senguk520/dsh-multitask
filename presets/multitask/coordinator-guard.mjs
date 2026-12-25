@@ -198,6 +198,15 @@ const DEFAULT_KEEP = [
   // ── 编排：协调者正是该跑扇出脚本的角色 ──
   'workflow',
 
+  // ── 任务过程与时间线：原生 Timeline 提供的协调状态，不是原始过程数据 ──
+  // 仅当宿主启用了 Timeline 时这些名字才在可见集中；保留它们让协调者成为
+  // 任务树的所有者。worker 仍由 Timeline 的 delegation 屏蔽，不在这里开放。
+  'timeline_tree',
+  'timeline_tasks',
+  'timeline_pull',
+  'timeline_read',
+  'timeline_reply',
+
   // ── 与用户交互与自我管理 ──
   'ask_user_question',
   'todo_write',

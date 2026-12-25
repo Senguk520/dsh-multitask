@@ -99,7 +99,7 @@ const DEFAULT_SHADOW_ORDER = 2800
  *
  * 写成常量而不是拼字符串：集成/契约测试按字面量断言它，别让格式变动把断言变成空转。
  */
-export const SHADOW_TEXT = `Start independent delegations with the subagent tools of this mode — start several delegations in one assistant message. When nothing is left to advance (no brief to write, no reported claim waiting for verification, no answer owed to the user), END YOUR TURN: the runtime notifies you when a worker finishes and its report arrives as a new turn, so nothing is lost. Do not poll list_agents / job_list / job_output to watch progress, and do not read or redo the files a worker owns.`
+export const SHADOW_TEXT = `Start independent delegations with the subagent tools of this mode — start several delegations in one assistant message. When nothing is left to advance (no brief to write, no reported claim waiting for verification, no answer owed to the user), END YOUR TURN: the runtime notifies you when a worker finishes and its report arrives as a new turn, so nothing is lost. Do not poll list_agents / job_list / job_output to watch progress, and do not read or redo the files a worker owns. Do not loop on timeline_pull or timeline_read to wait for workers; use them only at a checkpoint or before the final answer.`
 
 /** 注册成功时的日志标记（可 grep）。 */
 const ENGAGED_MARKER = '[MULTITASK-COORDINATOR-PROMPT-ENGAGED]'

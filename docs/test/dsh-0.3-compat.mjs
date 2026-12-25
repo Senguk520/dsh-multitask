@@ -203,6 +203,7 @@ const modernNames = [
   'wait_agent', 'subagent', 'subagent_fork', 'subagent_ptc', 'subagent_minimal', 'subagent_preset',
   'send_message', 'interrupt_agent', 'list_agents', 'workflow', 'ask_user_question', 'todo_write',
   'create_goal', 'get_goal', 'update_goal', 'present', 'skill', 'job_list', 'job_output', 'job_kill',
+  'timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read', 'timeline_reply', 'team_task_create',
 ]
 
 await test('manifest declares the DSH range in top-level engines.dsh', async () => {
@@ -366,10 +367,13 @@ await test('coordinator guard hides wait_agent and noisy tools under 0.3 getAll/
   await bus.emitAsync('agent/created', { agent })
   assert.ok(tools.root, 'coordinator must install a filtered native root for own-scope tools')
   const visible = tools.getAll(agent).map((d) => d.name)
-  for (const hidden of ['pwsh', 'write', 'edit', 'web_search', 'web_fetch', 'wait_agent']) {
+  for (const hidden of ['pwsh', 'write', 'edit', 'web_search', 'web_fetch', 'wait_agent', 'team_task_create']) {
     assert.ok(!visible.includes(hidden), `${hidden} should be hidden`)
   }
-  for (const kept of ['read', 'grep', 'glob', 'subagent', 'subagent_minimal', 'subagent_ptc', 'send_message', 'skill']) {
+  for (const kept of [
+    'read', 'grep', 'glob', 'subagent', 'subagent_minimal', 'subagent_ptc', 'send_message', 'skill',
+    'timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read', 'timeline_reply',
+  ]) {
     assert.ok(visible.includes(kept), `${kept} should stay visible`)
   }
   // A per-agent tool registered after agent/created (e.g. CUA) must be hidden by
@@ -428,7 +432,10 @@ await test('minimal guard really narrows a multitask_minimal child on 0.3 API', 
   assert.ok(tools.root, 'minimal worker must mount a filtered native root')
   assert.equal(tools.allowRoots.length, 1)
   const visible = tools.getAll(child).map((d) => d.name)
-  for (const hidden of ['pwsh', 'write', 'edit', 'subagent', 'wait_agent']) {
+  for (const hidden of [
+    'pwsh', 'write', 'edit', 'subagent', 'wait_agent',
+    'timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read', 'timeline_reply',
+  ]) {
     assert.ok(!visible.includes(hidden), `${hidden} should be hidden from the minimal worker`)
   }
   for (const kept of ['read', 'grep', 'glob', 'file_info', 'web_search', 'web_fetch']) {

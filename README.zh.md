@@ -72,11 +72,14 @@
 - **子代理控制** —— `send_message` `interrupt_agent` `list_agents`
 - **结果回收** —— `job_list` `job_output` `job_kill`
 - **编排** —— `workflow`
+- **任务过程与时间线（仅当 DSH 已启用原生 Timeline 插件时出现）** —— `timeline_tree` `timeline_tasks` `timeline_pull` `timeline_read` `timeline_reply`
 - **交互与自我管理** —— `ask_user_question` `todo_write` `create_goal` `get_goal` `update_goal` `exit_plan_mode` `present` `skill`
 
 不在上表里的工具默认对它关闭，例如 `write` `edit` `pwsh` `web_search` `web_fetch` `read_image`、`ssh_*`、`task_board_*`、`plugin_manager`。判据是**补集**：摘除面 = 当前可见集 − 保留集，所以宿主以后新增任何工具，默认也对协调者关闭，本插件不需要跟着改。
 
 只读核对能力是刻意留给协调者的：它要能**独立验证**子代理的结论，而不是盲信回报。
+
+协调者是 Timeline 任务树的所有者：在实质性多步工作前建树、拆任务，在 worker 回报到达的新回合里更新状态和完成度，最终回答前用 `timeline_pull` 核对。worker 不写共享树，只在里程碑、阻塞和完成时向协调者报告 tree/task ID、已验证结果和剩余工作。Timeline 是 DSH 的原生可选插件，本包不重复实现它；未启用时这些工具不会出现，Multitask 仍按原方式工作。
 
 ### 模式隔离：只收窄属于本模式的会话
 
