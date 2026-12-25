@@ -217,6 +217,7 @@ compacts" state, suspect your model route before the yield: is the request actua
 - Subagent control: `send_message` `interrupt_agent` `list_agents`
 - Result retrieval: `job_list` `job_output` `job_kill`
 - Orchestration: `workflow`
+- Task process and Timeline (only when the host enables the native Timeline plugin): `timeline_tree` `timeline_tasks` `timeline_pull` `timeline_read` `timeline_reply`
 - Interaction and self-management: `ask_user_question` `todo_write` `create_goal` `get_goal` `update_goal` `exit_plan_mode` `present` `skill`
 
 **Removed** (everything that writes, executes, searches or manages)
@@ -224,6 +225,8 @@ compacts" state, suspect your model route before the yield: is the request actua
 `write` `edit` `pwsh` `bash` · `web_search` `web_fetch` `read_image` · `ssh_*` · task board read and write · `plugin_manager` · `cordis_inspect_*` · `load_workspace_dependencies` · `task_board_*`
 
 > The keep set is an **allowlist**, and `deny = visible set − keep set` is computed dynamically every time. So any tool the host adds later is **withheld from the coordinator by default**, with no change needed in this package. To enable one, add a line to `keep`.
+
+The coordinator owns the native Timeline task tree: it starts a tree and splits tasks before delegating, workers report tree/task IDs and results to the coordinator only at milestones, blockers, and completion, and the coordinator updates task status, completion, notes, and details in the new turn that delivers a report. It checks the tree with `timeline_pull` before the final answer. Workers receive no `timeline_*` tools; Timeline's own delegation mask enforces that. Timeline is optional: when it is not enabled the five names never enter the visible set, and the coordinator keeps working as before.
 
 #### Including `file_info`: a read-only file-metadata tool
 

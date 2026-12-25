@@ -198,6 +198,15 @@ const DEFAULT_KEEP = [
   // ── 编排：协调者正是该跑扇出脚本的角色 ──
   'workflow',
 
+  // ── 任务过程与时间线：原生 Timeline 提供的协调状态，不是原始过程数据 ──
+  // 仅当宿主启用了 Timeline 时这些名字才在可见集中；保留它们让协调者成为
+  // 任务树的所有者。worker 仍由 Timeline 的 delegation 屏蔽，不在这里开放。
+  'timeline_tree',
+  'timeline_tasks',
+  'timeline_pull',
+  'timeline_read',
+  'timeline_reply',
+
   // ── 与用户交互与自我管理 ──
   'ask_user_question',
   'todo_write',
@@ -268,6 +277,23 @@ function visibleToolNames(ctx, agent) {
   }
 
   for (const tools of candidates) {
+    // DSH 0.3.x：工具注册表改为根注册表模型，`getAll(scope)` 是公开读取面；
+    // 旧版的 `schemas()/sdkSchemas()` 已移除。先走新面，旧宿主再走下面的分支。
+    if (typeof tools?.getAll === 'function') {
+      try {
+        const definitions = tools.getAll(agent)
+        if (Array.isArray(definitions)) {
+          const names = []
+          for (const definition of definitions) {
+            const toolName = definition?.name
+            if (typeof toolName === 'string' && toolName !== '' && toolName !== 'run_code') names.push(toolName)
+          }
+          if (names.length > 0) return names
+        }
+      } catch {
+        // 换下一个来源；读不到不是致命错误。
+      }
+    }
     for (const method of ['schemas', 'sdkSchemas']) {
       if (typeof tools?.[method] !== 'function') continue
       try {
@@ -417,6 +443,36 @@ function ownerPresetId(ctx, agent, warn) {
 }
 
 /**
+ * DSH 0.3 官方的可过滤原生根。它在每次查询时连 Agent 自己 scope 上注册的
+ * 工具（例如 CUA 的 `cua_run_code`）一起过滤；`tools.restrict()` 按设计只
+ * 约束继承面，无法遮住这些 scope-local 贡献。
+ *
+ * `config.nativeRegistryLoader` 只供进程内回归测试注入替身；生产 composition 不传。
+ */
+async function loadNativeRegistryModule(ctx, config) {
+  if (typeof config?.nativeRegistryLoader === 'function') return await config.nativeRegistryLoader()
+  try {
+    return await import('@deepseek-ai/dsh-tool-registry-native')
+  } catch (directError) {
+    const loader = ctx?.loader ?? (() => {
+      try {
+        return ctx?.get?.('loader')
+      } catch {
+        return undefined
+      }
+    })()
+    if (typeof loader?.import === 'function') {
+      try {
+        return await loader.import('@deepseek-ai/dsh-tool-registry-native')
+      } catch {
+        // 保留直接导入的原始错误，便于日志定位。
+      }
+    }
+    throw directError
+  }
+}
+
+/**
  * 装载协调者守卫。
  *
  * @param ctx - preset scope 的插件上下文（工具限制会挂在它所属作用域上）。
@@ -472,13 +528,22 @@ export function apply(ctx, config) {
     const state = live.get(agent)
     if (state === undefined) return false
     live.delete(agent)
+    let lifted = false
     try {
       state.dispose()
-      return true
+      lifted = true
     } catch (error) {
       warn(`lifting an earlier coordinator restriction failed: ${error instanceof Error ? error.message : String(error)}`)
-      return false
     }
+    if (typeof state.rootDispose === 'function') {
+      try {
+        state.rootDispose()
+        lifted = true
+      } catch (error) {
+        warn(`lifting the filtered coordinator root failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    return lifted
   }
 
   /**
@@ -523,6 +588,62 @@ export function apply(ctx, config) {
   }
 
   /**
+   * 给协调者装 DSH 0.3 的 filtered NativeToolRegistry（白名单同时覆盖 own 与 inherited）。
+   * 异步导入必须由 Agent 创建的 serial 窗口等待；失败时保留前面的 restrict allow 作为
+   * 继承面保护，并留下明确告警，绝不 reject 会话创建。
+   *
+   * @param agent - 目标协调者。
+   * @param tools - 该 agent 的 scoped tools 服务。
+   * @param allowedNames - 最终模型可声明/调用的全部名称。
+   * @returns 永不 reject 的 Promise。
+   */
+  const installFilteredRoot = (agent, tools, allowedNames) => {
+    const state = live.get(agent)
+    if (state === undefined) return Promise.resolve()
+    if (typeof state.rootDispose === 'function') return Promise.resolve()
+    if (state.rootPromise !== undefined) return state.rootPromise
+    if (typeof tools?.setRoot !== 'function') {
+      warn('the agent scope exposes no tools.setRoot(); scope-local tools cannot be masked for this coordinator')
+      return Promise.resolve()
+    }
+    const allowed = new Set(allowedNames)
+    const task = (async () => {
+      try {
+        const module = await loadNativeRegistryModule(ctx, config)
+        const NativeToolRegistry = module?.NativeToolRegistry
+        if (typeof NativeToolRegistry !== 'function') throw new Error('module did not export NativeToolRegistry')
+        if (live.get(agent) !== state) return
+        const root = new NativeToolRegistry('dsh-multitask coordinator allowlist')
+        const filtered = {
+          register: root.register.bind(root),
+          include: root.include.bind(root),
+          get: (name, scope) => allowed.has(name) ? root.get(name, scope) : undefined,
+          getAll: scope => root.getAll(scope).filter(tool => allowed.has(tool.name)),
+        }
+        const dispose = tools.setRoot(filtered)
+        if (typeof dispose !== 'function') throw new Error('tools.setRoot() returned no disposer')
+        if (live.get(agent) !== state) {
+          dispose()
+          return
+        }
+        state.rootDispose = dispose
+        ctx.logger?.info?.(
+          `dsh-multitask: coordination native root filtered — model may declare/call only ${allowed.size} allowlisted tool name(s): ${[...allowed].sort().join(', ')}`,
+        )
+      } catch (error) {
+        warn(
+          `mounting the filtered coordinator native root failed: ${error instanceof Error ? error.message : String(error)} — ` +
+            'inherited tools remain covered by restrict(allow), but scope-local tools such as cua_run_code may stay visible',
+        )
+      } finally {
+        if (state.rootPromise === task) delete state.rootPromise
+      }
+    })()
+    state.rootPromise = task
+    return task
+  }
+
+  /**
    * 重算并装上一个协调者的限制。
    *
    * 先卸再读再装，是**故意**的：`schemas()` 返回的是**已经过限制**的可见面，
@@ -555,6 +676,63 @@ export function apply(ctx, config) {
       if (lifted) {
         ctx.logger?.info?.(
           `dsh-multitask: released the shock absorber for a session of another mode (${owner ?? 'no preset'}); its tool roster is left untouched`,
+        )
+      }
+      return
+    }
+
+    // ── DSH 0.3.x：restrict allow + 过滤 own 的 NativeToolRegistry ───────────────
+    //
+    // 0.3 移除了 `view()` / `schemas()`，公开的读取面是 `getAll(agent)`；同时
+    // `restrict({ allow })` 持久地按名称允许继承工具。这里必须用 allow，不能再用
+    // “读当前可见集再 deny 补集”：Web/CUA 等提供方会在 Agent 创建之后通过
+    // AgentToolRegistry 给单个 Agent 追加工具，而该 `set()` 不发布 tools/change，
+    // 也不会回调本守卫。按创建当刻的可见集算 deny 会漏掉这些后来者（实测 0.3 的
+    // 协调者因此重新出现 web_search / web_fetch / cua_run_code）。restrict allow 能挡住
+    // 后来加入“继承面”的工具；CUA 还会在 agent scope 的 own 层注册，必须再装一个
+    // filtered NativeToolRegistry 才能连 own 一起过滤（restrict 按设计对 own 无效）。
+    const modernScoped = agent?.ctx?.tools
+    if (typeof modernScoped?.getAll === 'function') {
+      const installed = live.get(agent)
+      const visible = visibleToolNames(ctx, agent)
+      if (visible.length === 0) {
+        warn('no tool definitions were readable from tools.getAll(agent); the coordinator restriction was NOT engaged')
+        return
+      }
+      const allowed = []
+      for (const name of visible) {
+        // `run_code` 是 PTC 保留传输名，`restrict()` 明确拒绝；协调者固定用原生根。
+        if (name === 'run_code' || extraDeny.has(name) || !keep.has(name)) continue
+        allowed.push(name)
+      }
+      const rootAllowed = [...keep].filter(name => name !== 'run_code' && !extraDeny.has(name))
+      if (installed !== undefined && sameDeny(installed.deny, allowed)) {
+        const key = keyOf(agent)
+        if (key !== undefined && !tracked.has(key)) tracked.set(key, agent)
+        return installFilteredRoot(agent, modernScoped, rootAllowed)
+      }
+      if (typeof modernScoped.restrict !== 'function') {
+        warn('the agent scope exposes no tools.restrict(); the shock absorber cannot be engaged and this session keeps the full roster')
+        return
+      }
+      release(agent)
+      try {
+        const dispose = modernScoped.restrict({ allow: allowed })
+        if (typeof dispose !== 'function') {
+          warn('the tool registry did not confirm the coordinator allowlist; this session keeps the full roster')
+          return
+        }
+        live.set(agent, { deny: new Set(allowed), dispose })
+        const key = keyOf(agent)
+        if (key !== undefined) tracked.set(key, agent)
+        ctx.logger?.info?.(
+          `dsh-multitask: coordinator allowlist engaged — retained ${allowed.length} tool(s): ${[...allowed].sort().join(', ')}`,
+        )
+        return installFilteredRoot(agent, modernScoped, rootAllowed)
+      } catch (error) {
+        warn(
+          `engaging the coordinator allowlist failed: ${error instanceof Error ? error.message : String(error)} — ` +
+            'this session keeps the full roster',
         )
       }
       return
@@ -702,11 +880,13 @@ export function apply(ctx, config) {
   let dirty = false
   const pass = (body) => {
     if (passDepth > 0) { dirty = true; return }
+    let result
     passDepth = 1
     try {
-      body()
+      result = body()
       for (let round = 0; dirty && round < 2; round += 1) { dirty = false; resync(undefined) }
       if (dirty) { dirty = false; warn('recompute pass did not settle after 2 merged rounds; a tool-surface change may be applied one window late  [MULTITASK-GUARD-UNSETTLED]') }
+      return result
     } finally {
       passDepth = 0
       dirty = false            // cordis 的 emit 是同步的：异常不解锁会让闸门永久卡死
@@ -719,7 +899,7 @@ export function apply(ctx, config) {
   // 把第一个参数当 agent 读，会得到一个没有 session、没有 ctx 的对象，
   // 限制就被静默跳过 —— 这是同生态插件里被明确记录过的坑。
   ctx.on('agent/created', ({ agent }) => {
-    pass(() => sync(agent))
+    return pass(() => sync(agent))
   })
 
   // ── 自愈路径：每次工具调用结束后重算 ──

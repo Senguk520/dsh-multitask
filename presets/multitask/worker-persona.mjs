@@ -93,6 +93,17 @@ const PERSONA_ORDER_KEY = 'DEPLOYMENT_PERSONA_PREFIX'
 const LEGACY_PTC_MARKER = '[multitask-mode:ptc]'
 const LEGACY_MINIMAL_MARKER = '[multitask-mode:minimal]'
 
+/**
+ * Timeline 的汇报规则：Timeline 自己会向子代理注入通用指引，但本模式的人格还要求
+ * “工作直接做、不要逐步旁白”。这里补一句条件化的澄清，避免 worker 把里程碑与阻塞
+ * 汇报误当成被禁止的旁白。它不授予任何 Timeline 工具，只规定任务书带引用时如何回报。
+ */
+const TIMELINE_REPORTING_NOTE = `
+
+## Reporting progress on a shared Timeline
+
+If your brief includes Timeline tree/task references, report at milestones, blockers, and completion: the tree and task IDs, what you verified, what remains, and any decision that belongs to the coordinator. These checkpoint reports are coordination metadata, not step-by-step narration, and they do not change the rule to work directly and keep the final report concise. Never call timeline_* tools yourself; the coordinator owns the shared task tree and will record your progress. If the brief names a task but omits its ID or completion criteria, ask the coordinator once at the first checkpoint.`
+
 /** 一个每次进程只警告一次的记录器（与其余守卫同款，避免刷屏）。 */
 function warnOnceFactory(ctx) {
   const seen = new Set()
@@ -246,13 +257,14 @@ export function apply(ctx, config) {
       return
     }
 
-    const text = personaForChild(agent, personas)
+    const baseText = personaForChild(agent, personas)
     // 认不出来 = 这条委派行不是本包的四类 worker 之一（例如外部 provider），
     // 保持上游给它的组合即可。
-    if (text === undefined) {
+    if (baseText === undefined) {
       handled.add(agent)
       return
     }
+    const text = `${baseText}${TIMELINE_REPORTING_NOTE}`
 
     try {
       // `getSectionOrder` 由服务提供；拿不到就退到 0 —— 与上游

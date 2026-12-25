@@ -99,7 +99,7 @@ const DEFAULT_SHADOW_ORDER = 2800
  *
  * 写成常量而不是拼字符串：集成/契约测试按字面量断言它，别让格式变动把断言变成空转。
  */
-export const SHADOW_TEXT = `Start independent delegations with the subagent tools of this mode — start several delegations in one assistant message. When nothing is left to advance (no brief to write, no reported claim waiting for verification, no answer owed to the user), END YOUR TURN: the runtime notifies you when a worker finishes and its report arrives as a new turn, so nothing is lost. Do not poll list_agents / job_list / job_output to watch progress, and do not read or redo the files a worker owns.`
+export const SHADOW_TEXT = `Start independent delegations with the subagent tools of this mode — start several delegations in one assistant message. When nothing is left to advance (no brief to write, no reported claim waiting for verification, no answer owed to the user), END YOUR TURN: the runtime notifies you when a worker finishes and its report arrives as a new turn, so nothing is lost. Do not poll list_agents / job_list / job_output to watch progress, and do not read or redo the files a worker owns. Do not loop on timeline_pull or timeline_read to wait for workers; use them only at a checkpoint or before the final answer.`
 
 /** 注册成功时的日志标记（可 grep）。 */
 const ENGAGED_MARKER = '[MULTITASK-COORDINATOR-PROMPT-ENGAGED]'
@@ -177,6 +177,17 @@ function composedPresetOf(agent) {
     return normalizePresetId(registry.composedPreset(agentCtx))
   } catch {
     // 读不到不是致命错误：退回会话头。
+    return undefined
+  }
+}
+
+/** 按会话 id 找回现存 agent；preset 切换广播只带 id，不带 agent 对象。 */
+function agentById(ctx, id) {
+  try {
+    const agents = ctx?.get?.('agents')
+    if (typeof agents?.get !== 'function') return undefined
+    return agents.get(id)
+  } catch {
     return undefined
   }
 }
@@ -274,6 +285,20 @@ export function apply(ctx, config) {
 
   const skip = (message) => note('info', `${SKIPPED_MARKER} ${message}`)
 
+  /** 调用已装段的 disposer；用于切走 preset 或 agent 离开时撤下遮蔽。 */
+  const release = (agent) => {
+    const dispose = installed.get(agent)
+    if (dispose === undefined) return false
+    installed.delete(agent)
+    try {
+      dispose()
+      return true
+    } catch (error) {
+      skip(`releasing the coordinator prompt section failed: ${error instanceof Error ? error.message : String(error)}`)
+      return false
+    }
+  }
+
   /**
    * 给一个协调者装遮蔽段。
    *
@@ -281,11 +306,11 @@ export function apply(ctx, config) {
    */
   const install = (agent) => {
     if (agent === undefined || agent === null) return
-    if (installed.has(agent)) return
 
     // ── 硬前置其一：绝不作用于子代理 ──
     // worker 的活是「干完并回报」，把「没活就结束回合」装到它身上会直接削弱执行力。
     if (isDelegatedChild(agent)) {
+      release(agent)
       skip('this agent is a delegated child, so it keeps the host section. [reason=delegated-child]')
       return
     }
@@ -298,9 +323,12 @@ export function apply(ctx, config) {
       return
     }
     if (!belongsToPreset(agent, presetId)) {
+      release(agent)
       skip(`this agent is not composed with the ${presetId} preset, so its prompt is left untouched. [reason=other-preset]`)
       return
     }
+
+    if (installed.has(agent)) return
 
     const service = systemPromptOf(agent)
     if (service === undefined || typeof service.section !== 'function') {
@@ -353,6 +381,22 @@ export function apply(ctx, config) {
     }
   })
 
+  // ── 切进本模式：新会话通常先以 standard 创建，再在首轮前切到 multitask ──────
+  //
+  // 只在 `agent/created` 安装会在这个常见流程里看到 standard，直接跳过；此后
+  // 没有第二次 created 事件，遮蔽段就永远不生效。与 coordinator-guard 相同，
+  // 监听无载体广播并按 session id 找回 agent，重算归属后再装/卸。
+  ctx.on('agent-preset/selected', (sessionId) => {
+    try {
+      const agent = agentById(ctx, sessionId)
+      if (agent !== undefined) install(agent)
+    } catch (error) {
+      skip(
+        `handling agent-preset/selected for the coordinator prompt failed: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  })
+
   // ── 释放：agent 离开时必须卸掉这一段 ──
   //
   // scope key 被回收后可能复用到新 agent 上，遗留一段本该消失的遮蔽会让新会话莫名
@@ -361,9 +405,7 @@ export function apply(ctx, config) {
     try {
       const agent = payload?.agent
       if (agent === undefined || agent === null) return
-      const dispose = installed.get(agent)
-      installed.delete(agent)
-      if (typeof dispose === 'function') dispose()
+      release(agent)
     } catch (error) {
       skip(
         `releasing the coordinator prompt section failed: ${error instanceof Error ? error.message : String(error)}`,

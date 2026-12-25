@@ -248,6 +248,49 @@ test('P5 人格禁止用过程数据填等待（轮询 / 替 worker 读文件）
   )
 })
 
+test('P6 人格写明 Timeline 的所有权、任务书引用与最终核对', () => {
+  for (const tool of ['timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read', 'timeline_reply']) {
+    assert(
+      PERSONA.includes(tool),
+      `COORDINATOR_PERSONA 没有点名 \`${tool}\` —— 任务树契约缺项，协调者不知道哪些工具可用`,
+    )
+  }
+  for (const phrase of [
+    'Timeline: tree=<id>; tasks=<ids>',
+    'not the raw process data',
+    'only you update it',
+    'Timeline references',
+    'checkpoints, not waiting primitives',
+    'first-line task key',
+  ]) {
+    assert(
+      PERSONA.includes(phrase),
+      `COORDINATOR_PERSONA 缺少 Timeline 契约片段：${JSON.stringify(phrase)}`,
+    )
+  }
+})
+
+test('P7 Team 指引使用当前工具名，不再指示调用不存在的 spawn_teammate', () => {
+  for (const tool of ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']) {
+    assert(
+      PERSONA.includes(tool),
+      `COORDINATOR_PERSONA 没有点名当前 Team 工具 \`${tool}\` —— 指引仍是旧版本`,
+    )
+  }
+  assert(
+    PERSONA.includes('there is no separate') && PERSONA.includes('spawn_teammate'),
+    'COORDINATOR_PERSONA 没有明确否定不存在的 spawn_teammate —— 模型可能继续索要旧工具',
+  )
+  assert(
+    !PERSONA.includes('Start it with \\`spawn_teammate\\`'),
+    'COORDINATOR_PERSONA 仍在指示用 spawn_teammate 启动成员 —— 当前 DSH 0.3 没有这个工具',
+  )
+  assert(
+    PERSONA.includes('task changes do not end a wait'),
+    'COORDINATOR_PERSONA 仍把 wait_agent 说成会报告 task-board update —— 与当前 Team 语义相反',
+  )
+})
+
 // ─────────────────────────────────────────────────────────────────────────────
 console.log('\n--- 2. 模块形状：导出与文本 ---')
 // ─────────────────────────────────────────────────────────────────────────────
@@ -272,6 +315,13 @@ test('M2 SHADOW_TEXT 保留宿主开头语义，落点改成「结束回合」',
   for (const tool of ['list_agents', 'job_list', 'job_output']) {
     assert(SHADOW_TEXT.includes(tool), `SHADOW_TEXT 没有点名 \`${tool}\` —— 轮询禁令会落空`)
   }
+  for (const tool of ['timeline_pull', 'timeline_read']) {
+    assert(SHADOW_TEXT.includes(tool), `SHADOW_TEXT 没有点名 \`${tool}\` —— 可能把 Timeline 检查当成等待循环`)
+  }
+  assert(
+    SHADOW_TEXT.includes('Do not loop on timeline_pull or timeline_read'),
+    'SHADOW_TEXT 缺少禁止循环调用 Timeline 检查工具的指令',
+  )
 })
 
 test('M3 模块确实被挂进组合（否则遮蔽从未生效，而上面各条仍可全绿）', () => {

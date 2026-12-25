@@ -365,6 +365,39 @@ export function apply(ctx, config) {
       return
     }
 
+    // ── DSH 0.3.x：只做黑名单减法，不再依赖已移除的 schemas()/view() ──────────
+    //
+    // 新版 `restrict({ deny })` 明确接受“尚无任何来源提供”的名字，因此这份静态
+    // 黑名单可以原样下发；作用域自己的注册与 PTC 绑定不会被误删，旧版担心的
+    // `unknown global tool` 抛错也已不再是新契约的一部分。目录过滤继续保留，
+    // 用来覆盖作用域本地注册（restrict 按设计摘不掉它们）。
+    if (typeof tools.getAll === 'function') {
+      const catalogEngaged = engageCatalogFilter(agent)
+      const deny = [...denyList].filter((name) => !TRANSPORT_NAMES.includes(name))
+      let withheld = 0
+      if (deny.length > 0 && typeof tools.restrict === 'function') {
+        try {
+          const dispose = tools.restrict({ deny })
+          addCleanup(agent, dispose)
+          withheld = deny.length
+        } catch (error) {
+          warnOnce(
+            'restrict-threw',
+            `withholding the unusable delegation tools failed: ${error instanceof Error ? error.message : String(error)} — ` +
+              'the worker keeps those schemas visible, and every call to them is still refused by maxDepth. ' +
+              '[WORKER-GUARD-SKIPPED reason=restrict-threw]',
+          )
+        }
+      }
+      handled.add(agent)
+      if (withheld > 0 || catalogEngaged) {
+        ctx.logger?.info?.(
+          `dsh-multitask: worker delegation tools withheld — ${withheld} via restrict()${catalogEngaged ? ' + catalog filter' : ''}: ${deny.sort().join(', ')}`,
+        )
+      }
+      return
+    }
+
     const visible = visibleToolNames(ctx, agent)
     if (visible.length === 0) {
       warnOnce(

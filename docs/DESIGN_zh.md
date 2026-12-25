@@ -290,6 +290,7 @@ verdict 决定的是「overlay 要不要改写 dsh 的行」，不是「bili 压
 - 子代理控制：`send_message` `interrupt_agent` `list_agents`
 - 结果回收：`job_list` `job_output` `job_kill`
 - 编排：`workflow`
+- 任务过程与时间线（仅当宿主启用原生 Timeline 插件时可见）：`timeline_tree` `timeline_tasks` `timeline_pull` `timeline_read` `timeline_reply`
 - 交互与自我管理：`ask_user_question` `todo_write` `create_goal` `get_goal` `update_goal` `exit_plan_mode` `present` `skill`
 
 **摘除**（一切写入/执行/检索/管理类）
@@ -301,6 +302,8 @@ verdict 决定的是「overlay 要不要改写 dsh 的行」，不是「bili 压
 > 保留集是**白名单**，且 `deny = 当前可见集 − 保留集` 是每次动态算出来的。
 > 所以宿主以后新增任何工具，**默认对协调者关闭**，不需要改这个包。
 > 要开哪个，往 `keep` 里加一行即可。
+
+协调者是原生 Timeline 任务树的所有者：派单前建树、拆任务，worker 在里程碑、阻塞和完成时只向协调者报告 tree/task ID 与结果，协调者在回报到达的新回合里更新任务状态、完成度、备注与详情，最终回答前用 `timeline_pull` 核对。worker 不获得任何 `timeline_*` 工具；这由 Timeline 自身的 delegation 屏蔽保证。Timeline 是可选插件，未启用时这五个名字不会出现在可见集中，协调者按原方式工作。
 
 #### 其中的 `file_info`：只读文件元数据工具
 

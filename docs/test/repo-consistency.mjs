@@ -2090,7 +2090,7 @@ test('G2 ★ 两个语义键（provider 名）不许改名，宿主注册清单�
   )
 })
 
-test('G3 ★ 协调者保留集必须恰好是那 21 个名字（多一个少一个都要红）', () => {
+test('G3 ★ 协调者保留集必须恰好是那 26 个名字（多一个少一个都要红）', () => {
   // 保留集是**白名单**（`deny = 可见集 − 保留集`），所以两个方向都会出事：
   // 多一项 = 那个工具回到协调者手里，少一项 = 能力被静默摘掉。
   const EXPECTED = [
@@ -2107,6 +2107,11 @@ test('G3 ★ 协调者保留集必须恰好是那 21 个名字（多一个少一
     'job_output',
     'job_kill',
     'workflow',
+    'timeline_tree',
+    'timeline_tasks',
+    'timeline_pull',
+    'timeline_read',
+    'timeline_reply',
     'ask_user_question',
     'todo_write',
     'create_goal',
@@ -2126,7 +2131,7 @@ test('G3 ★ 协调者保留集必须恰好是那 21 个名字（多一个少一
   const duplicated = actual.filter((n, index) => actual.indexOf(n) !== index)
   assert(
     missing.length === 0 && extra.length === 0 && duplicated.length === 0,
-    `DEFAULT_KEEP 漂移了（期望 21 个，实际 ${actual.length} 个）：` +
+    `DEFAULT_KEEP 漂移了（期望 26 个，实际 ${actual.length} 个）：` +
       `缺 ${missing.length > 0 ? missing.join(', ') : '无'}；` +
       `多 ${extra.length > 0 ? extra.join(', ') : '无'}；` +
       `重复 ${duplicated.length > 0 ? duplicated.join(', ') : '无'} —— ` +

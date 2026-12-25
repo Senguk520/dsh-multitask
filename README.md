@@ -72,11 +72,14 @@ What the coordinator keeps (a whitelist):
 - **Subagent control** — `send_message` `interrupt_agent` `list_agents`
 - **Result retrieval** — `job_list` `job_output` `job_kill`
 - **Orchestration** — `workflow`
+- **Task process and Timeline (only when the native DSH Timeline plugin is enabled)** — `timeline_tree` `timeline_tasks` `timeline_pull` `timeline_read` `timeline_reply`
 - **Interaction and self-management** — `ask_user_question` `todo_write` `create_goal` `get_goal` `update_goal` `exit_plan_mode` `present` `skill`
 
 Anything not on that list is withheld by default — `write`, `edit`, `pwsh`, `web_search`, `web_fetch`, `read_image`, `ssh_*`, `task_board_*`, `plugin_manager`, and so on. The rule is a **complement**: withheld = currently visible − kept. Any tool the host adds later is therefore also withheld from the coordinator by default, with no change needed in this plugin.
 
 The read-only tools are kept on purpose: the coordinator is meant to **verify** a Subagent's claims independently instead of trusting them blindly.
+
+The coordinator owns the Timeline task tree: it starts a tree and splits tasks before substantive multi-step work, updates status and completion when worker reports arrive in a new turn, and checks the tree with `timeline_pull` before the final answer. Workers do not write the shared tree; they report tree/task IDs, verified results, and remaining work to the coordinator at milestones, blockers, and completion. Timeline is DSH's native optional plugin and this package does not reimplement it. When Timeline is not enabled these tools do not appear, and Multitask keeps working as before.
 
 ### Mode isolation: it only narrows its own sessions
 
