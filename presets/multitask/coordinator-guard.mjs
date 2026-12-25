@@ -184,6 +184,9 @@ const DEFAULT_KEEP = [
   'send_message',
   'interrupt_agent',
   'list_agents',
+  // 清理自己的残留子代理：把已完成的子会话归档，任务树不再长出一堆旧卡片。
+  // 这是**根会话自我维护**的动作，不是委派能力（工具本身会拒绝非根会话调用）。
+  'cleanup_subagents',
   // ⚠️ 这里**刻意不列 `list_subagent_models`**：那是「让 AI 在某次委派里临时指定
   // 子代理模型」那条能力的配套发现工具，而本模式**不要**那条能力 ——
   // 子代理用哪个模型由用户在设置面板里按 worker 类型决定。

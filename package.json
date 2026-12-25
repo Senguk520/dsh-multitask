@@ -17,6 +17,7 @@
   "files": [
     "lib",
     "presets",
+    "skills",
     "cordis.patch.yml",
     "docs/DESIGN.md",
     "docs/DESIGN_zh.md",

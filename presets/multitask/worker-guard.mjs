@@ -110,6 +110,9 @@ const UNUSABLE_IN_WORKERS = [
   'subagent_ptc',
   'subagent_minimal',
   'subagent_preset',
+  // 清理工具只接受根会话调用；worker（深度固定为 1）调用必然被拒。
+  // 不摘掉的话，worker 会白看到一份「能清理子代理」的能力，实际每次都被拒。
+  'cleanup_subagents',
 ]
 
 /**

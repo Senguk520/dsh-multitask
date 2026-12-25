@@ -40,18 +40,18 @@ const GUARD = path.join(here, '..', '..', 'presets', 'multitask', 'worker-guard.
 /** minimal worker 的 provider 名 —— 与 `minimal-guard.mjs` 逐字一致。 */
 const MINIMAL_PROVIDER = 'multitask_minimal'
 
-/** 本测试期望被摘掉的 5 个名字。 */
-const UNUSABLE = ['subagent', 'subagent_fork', 'subagent_minimal', 'subagent_ptc', 'subagent_preset']
+/** 本测试期望被摘掉的 6 个名字。 */
+const UNUSABLE = ['cleanup_subagents', 'subagent', 'subagent_fork', 'subagent_minimal', 'subagent_ptc', 'subagent_preset']
 
 /**
- * 本部署 worker 的实测 roster（55 项，取自 `request/header` 的 `tools` 数组）。
+ * 本部署 worker 的实测 roster（56 项，取自 `request/header` 的 `tools` 数组）。
  *
  * 用它而不是缩小的假 roster，是为了让「没有误伤」这条断言有真实的对照面：
  * 少几个名字就会让「其余全部保留」变得廉价地成立。
  */
 const FULL_ROSTER = [
   'ask_user_question', 'create_goal', 'edit', 'exit_plan_mode', 'file_info', 'get_goal',
-  'glob', 'grep', 'interrupt_agent', 'job_kill', 'job_list', 'job_output', 'list_agents',
+  'cleanup_subagents', 'glob', 'grep', 'interrupt_agent', 'job_kill', 'job_list', 'job_output', 'list_agents',
   'load_workspace_dependencies', 'present', 'pwsh', 'read', 'read_image', 'send_message',
   'skill', 'ssh_cluster', 'ssh_download', 'ssh_exec', 'ssh_list', 'ssh_tunnel', 'ssh_upload',
   'subagent', 'subagent_fork', 'subagent_minimal', 'subagent_ptc', 'subagent_preset',
@@ -210,7 +210,7 @@ const mod = await import(pathToFileURL(GUARD).href)
 
 console.log('--- W. 摘掉「调了必被拒」的委派工具（纯省 token）---')
 
-test('W1 ★ worker 的 5 个委派工具被摘掉，其余一个不少', () => {
+test(`W1 ★ worker 的 ${UNUSABLE.length} 个委派工具被摘掉，其余一个不少`, () => {
   const ctx = boot(mod)
   const worker = fakeWorker('spawn', 'w1')
   ctx.emit('agent/created', { agent: worker.agent })
@@ -225,7 +225,7 @@ test('W1 ★ worker 的 5 个委派工具被摘掉，其余一个不少', () => 
     mistakenlyDenied.length === 0,
     `deny 里出现了不该摘的工具：${mistakenlyDenied.join(', ')} —— 本模块是黑名单，多摘一个都等于拿走真实能力`,
   )
-  // 6 个名字都在 roster 里，所以 deny 应当正好 5 个（subagent_preset 也在 FULL_ROSTER 里）。
+  // 6 个名字都在 roster 里，所以 deny 应当正好 6 个（subagent_preset 也在 FULL_ROSTER 里）。
   assert(deny.length === UNUSABLE.length, `deny 应当恰好 ${UNUSABLE.length} 项，实际 ${deny.length}：${deny.join(', ')}`)
 })
 
