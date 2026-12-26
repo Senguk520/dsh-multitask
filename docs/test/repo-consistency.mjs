@@ -419,11 +419,19 @@ test('C3 ★ lib/index.js 不再声明自己的并发上限字段', () => {
 
 test('C4 ★ 宿主半的 Config 不再声明那个字段（它现在归宿主 dsh-subagent 所有）', () => {
   assert(loaded.host !== undefined, 'lib/index.js 没加载成功')
-  const validated = loaded.host.Config['~standard'].validate({ subagentModels: [], watchdog: {} })
+  const validated = loaded.host.Config['~standard'].validate({
+    subagentModels: [],
+    watchdog: {},
+    compaction: {},
+    autoCleanup: {},
+  })
   const keys = Object.keys(validated.value).filter((k) => k !== '~standard')
   assert(
-    keys.includes('subagentModels') && keys.includes('watchdog'),
-    `Config.validate 必须同时产出 subagentModels 与 watchdog（本插件的两个 volatile 字段），实际键：${keys.join(', ')}`,
+    keys.includes('subagentModels') &&
+      keys.includes('watchdog') &&
+      keys.includes('compaction') &&
+      keys.includes('autoCleanup'),
+    `Config.validate 必须同时产出 subagentModels、watchdog、compaction 与 autoCleanup（本插件的四个 volatile 字段），实际键：${keys.join(', ')}`,
   )
   assert(
     !keys.includes('maxActiveSubagents'),
@@ -673,16 +681,29 @@ test('B3 ★ 宿主半不再导出并发上限的字段名（面板不可能再�
   )
 })
 
-test('B4 ★ 两个设置字段（subagentModels / watchdog）都带 meta.volatile（面板写它们不得重启插件）', () => {
+test('B4 ★ 四个设置字段（subagentModels / watchdog / compaction / autoCleanup）都带 meta.volatile（面板写它们不得重启插件）', () => {
   assert(loaded.host !== undefined, 'lib/index.js 没加载成功')
   // ⚠️ 为什么这条必须留：漏掉 volatile ⇒ 面板写入被判成普通配置变更 ⇒ **重启本插件**
   // ⇒ 撞上 `mounted` 守卫而不再声明 ⇒ 表现是「Multitask 模式从新会话列表消失」。
-  // 两个字段任何一个漏掉都会**单独**炸，所以必须逐个钉住：
+  // 四个字段任何一个漏掉都会**单独**炸，所以必须逐个钉住：
   //   · `subagentModels` —— 模型映射那张卡；
-  //   · `watchdog` —— 看门狗阈值那张卡（它写的是**整个对象**，一次写错同样重启）。
-  const names = [loaded.host.MODEL_MAP_FIELD_NAME, loaded.host.WATCHDOG_FIELD_NAME]
-  const validated = loaded.host.Config['~standard'].validate({ subagentModels: [], watchdog: {} })
+  //   · `watchdog` —— 看门狗阈值那张卡（它写的是**整个对象**，一次写错同样重启）；
+  //   · `compaction` —— 压缩预算那张卡（同样是整块对象）；
+  //   · `autoCleanup` —— 自动清理阈值那张卡（同样是整块对象）。
+  const names = [
+    loaded.host.MODEL_MAP_FIELD_NAME,
+    loaded.host.WATCHDOG_FIELD_NAME,
+    loaded.host.COMPACTION_FIELD_NAME,
+    loaded.host.AUTO_CLEANUP_FIELD_NAME,
+  ]
+  const validated = loaded.host.Config['~standard'].validate({
+    subagentModels: [],
+    watchdog: {},
+    compaction: {},
+    autoCleanup: {},
+  })
   for (const name of names) {
+    assert(typeof name === 'string' && name !== '', `字段名导出缺失：${name}`)
     const node = loaded.host.Config.dict?.[name]
     assert(node !== undefined, `Config.dict 里找不到字段节点 ${name}`)
     assert(
@@ -695,6 +716,142 @@ test('B4 ★ 两个设置字段（subagentModels / watchdog）都带 meta.volati
       `validate() 必须把 ${name} 换成 volatile 引用（面板的「清空」靠删键表达，读不到当前快照就失效）`,
     )
   }
+  const autoNode = loaded.host.Config.dict?.[loaded.host.AUTO_CLEANUP_FIELD_NAME]
+  assert(autoNode.type === 'object', 'autoCleanup 在 schema 里必须是一个对象节点（整块 volatile）')
+  assert(
+    autoNode.meta?.default?.threshold === 25,
+    `autoCleanup 节点默认 threshold 应为 25，实际 ${JSON.stringify(autoNode.meta?.default)}`,
+  )
+  assert(autoNode.dict?.threshold !== undefined, 'autoCleanup 节点应声明 threshold 子节点')
+  assert(autoNode.dict.threshold.meta?.volatile !== true, 'autoCleanup.threshold 子字段不得再带 volatile')
+})
+
+test('B4b ★ autoCleanup 配置清洗：默认 25、0 关闭、非法值回落、读取走 volatile 引用', () => {
+  assert(loaded.host !== undefined, 'lib/index.js 没加载成功')
+  assert(loaded.host.AUTO_CLEANUP_DEFAULT_THRESHOLD === 25, 'AUTO_CLEANUP_DEFAULT_THRESHOLD 应为 25')
+  assert(typeof loaded.host.normalizeAutoCleanupSettings === 'function', '缺少 normalizeAutoCleanupSettings 导出')
+  assert(typeof loaded.host.readAutoCleanup === 'function', '缺少 readAutoCleanup 导出')
+  const normalize = loaded.host.normalizeAutoCleanupSettings
+  for (const [input, expected] of [
+    [undefined, 25],
+    [null, 25],
+    ['25', 25],
+    [{}, 25],
+    [{ threshold: 'bad' }, 25],
+    [{ threshold: Number.NaN }, 25],
+    [{ threshold: Number.POSITIVE_INFINITY }, 25],
+    [{ threshold: 0 }, 0],
+    [{ threshold: -5 }, 0],
+    [{ threshold: 9.6 }, 10],
+    [{ threshold: 1e30 }, Number.MAX_SAFE_INTEGER],
+  ]) {
+    let actual
+    try {
+      actual = normalize(input).threshold
+    } catch (error) {
+      actual = `threw: ${error.message}`
+    }
+    assert(actual === expected, `normalizeAutoCleanupSettings(${JSON.stringify(input)}) 应为 ${expected}，实际 ${actual}`)
+  }
+  assert(
+    JSON.stringify(loaded.host.normalizeAutoCleanupSettings(undefined)) === JSON.stringify({ threshold: 25 }),
+    'normalizeAutoCleanupSettings 缺省结果必须是 { threshold: 25 }',
+  )
+  const validated = loaded.host.Config['~standard'].validate({ autoCleanup: { threshold: 9 } })
+  assert(loaded.host.readAutoCleanup(validated.value).threshold === 9, 'readAutoCleanup 应从 volatile 引用读出 9')
+  assert(loaded.host.readAutoCleanup(undefined).threshold === 25, 'readAutoCleanup(undefined) 应回落到 25')
+  const invalid = loaded.host.Config['~standard'].validate({ autoCleanup: { threshold: 'bad' } })
+  assert(
+    invalid.value.autoCleanup.get().threshold === 25,
+    `validate 遇到非法 threshold 应清洗为 25，实际 ${JSON.stringify(invalid.value.autoCleanup.get())}`,
+  )
+})
+
+test('B4c ★ 客户端自动清理：默认值与宿主一致，设置页节顺序 看门狗 → 自动清理 → 压缩预算', () => {
+  const client = read(CLIENT_HALF)
+  const clientDefault = client.match(/const AUTO_CLEANUP_DEFAULT_THRESHOLD = (\d+);/)
+  assert(clientDefault !== null, 'lib/client.js 缺少 AUTO_CLEANUP_DEFAULT_THRESHOLD 常量')
+  assert(
+    Number(clientDefault[1]) === loaded.host.AUTO_CLEANUP_DEFAULT_THRESHOLD,
+    `客户端默认阈值 ${clientDefault[1]} 与宿主 AUTO_CLEANUP_DEFAULT_THRESHOLD=${loaded.host.AUTO_CLEANUP_DEFAULT_THRESHOLD} 不一致`,
+  )
+  const start = client.indexOf('function MultitaskSection(')
+  assert(start >= 0, 'lib/client.js 找不到 MultitaskSection')
+  const end = client.indexOf('\n\t\t//#endregion', start)
+  const block = client.slice(start, end >= 0 ? end : start + 4000)
+  const order = ['ModelsSection', 'ConcurrencySection', 'WatchdogSection', 'AutoCleanupSection', 'CompactionSection']
+  const positions = order.map((name) => block.indexOf(`react.createElement(${name},`))
+  assert(
+    positions.every((position) => position >= 0),
+    `MultitaskSection 未渲染全部五张卡：${JSON.stringify(positions)}`,
+  )
+  assert(
+    positions.every((position, index) => index === 0 || position > positions[index - 1]),
+    `MultitaskSection 渲染顺序应为 ${order.join(' → ')}，实际位置 ${JSON.stringify(positions)}`,
+  )
+  assert(
+    client.includes('autoCleanupStore: autoCleanup.store') && client.includes('commitAutoCleanup'),
+    'apply() 必须把 autoCleanup 的 store 与 commit 注入设置页',
+  )
+  assert(
+    client.includes('value.autoCleanup') && client.includes('path: ["autoCleanup"]'),
+    '客户端应读写 multitask.autoCleanup 整块字段',
+  )
+})
+
+test('B4d ★ 顶部子代理下拉的归档过滤：宿主 install 调用与客户端归档刷新订阅已接线', () => {
+  const host = read(HOST_HALF)
+  const client = read(CLIENT_HALF)
+  const filterModule = path.join(ROOT, 'lib', 'subagent-catalog-filter.js')
+  assert(fs.existsSync(filterModule), '缺少 lib/subagent-catalog-filter.js：归档过滤模块未落地')
+  const filterSource = read(filterModule)
+  assert(
+    filterSource.includes("registrations") &&
+      filterSource.includes('subagentCatalog') &&
+      filterSource.includes('archivedSessionIds'),
+    "lib/subagent-catalog-filter.js 应通过 registrations.get('subagentCatalog') 与 workspaceRegistry.archivedSessionIds 实现过滤",
+  )
+  assert(
+    filterSource.includes('dshMultitaskArchiveFilter') &&
+      filterSource.includes('dsh-multitask: subagentCatalog archive filter'),
+    '宿主过滤模块缺少包装标记或 effect 清理标签',
+  )
+
+  // 宿主：动态 import + 在 registerSubagentCleanup 之后调用（disabled 提前 return 时不安装）
+  assert(
+    /new URL\('\.\/subagent-catalog-filter\.js', import\.meta\.url\)/.test(host),
+    "lib/index.js 应以 new URL('./subagent-catalog-filter.js', import.meta.url) 引用归档过滤模块",
+  )
+  const importAt = host.indexOf('await import(catalogFilterSpecifier.href)')
+  assert(importAt >= 0, 'lib/index.js 应动态 import 归档过滤模块（失败降级，不阻塞插件加载）')
+  const installAt = host.indexOf('installSubagentCatalogArchiveFilter(ctx, warn)')
+  assert(installAt > importAt, 'lib/index.js 的 apply() 应调用 installSubagentCatalogArchiveFilter(ctx, warn)')
+  const cleanupAt = host.indexOf('registerSubagentCleanup(ctx, warn')
+  assert(
+    cleanupAt >= 0 && installAt > cleanupAt,
+    '归档过滤安装应排在 registerSubagentCleanup(...) 之后，确保 disabled 时提前 return 不安装',
+  )
+
+  // 客户端：订阅 workspaces.list 的归档集合变化并重建投影缓存
+  assert(
+    client.includes('function bindArchiveProjectionRefresh(') && client.includes('bindArchiveProjectionRefresh(ctx);'),
+    'lib/client.js 应定义并在 apply() 里调用 bindArchiveProjectionRefresh(ctx)',
+  )
+  assert(client.includes('archivedSessionIds'), 'lib/client.js 应读取 workspaces.list 快照的 archivedSessionIds')
+  assert(
+    client.includes('sessions.handleConnected()') && client.includes('sessions.manager.handleConnected()'),
+    'lib/client.js 刷新应优先 sessions.handleConnected()，再退到 sessions.manager.handleConnected()',
+  )
+  assert(
+    client.includes('child.effect(() => dispose, "dsh-multitask: archive projection refresh")'),
+    '客户端归档刷新订阅应由 child.effect 管理清理（标签 dsh-multitask: archive projection refresh）',
+  )
+  assert(
+    client.includes('ctx.inject(["workspaces", "sessions"]'),
+    "客户端应以可选 ctx.inject(['workspaces','sessions']) 获取服务，缺失时安静跳过",
+  )
+  // 既有 header 槽注册不得被本次改动挤掉
+  assert(client.includes('id: "multitask-running"'), 'multitask-running header 槽注册丢失')
 })
 
 // ── 二、README 与代码一致 ────────────────────────────────────────────────────

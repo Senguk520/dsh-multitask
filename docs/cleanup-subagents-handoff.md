@@ -12,6 +12,7 @@
 
 - **cleanup 代码已提交并推送**：cleanup 提交 `776786cf7e2f86cfe7867dfb06f89111f202f043`（`lib/subagent-cleanup.js`、skill、测试镜像与本文档等）已在 `dsh-multitask/main`。PR #10 已由用户在 GitHub 合并（merge commit `b512e04`）；远端随后含自动发布提交 `be67a76`（1.7.5）与 `d10c746`（1.7.6，`chore(release): bump version to 1.7.6`）。本地 `main` 已用 `git merge --ff-only` 对齐 `d10c746`。此后任何 push 后 `.github/workflows/bump.yml` 仍可能自动追加 `chore(release): bump version to x.y.z` 提交，属正常现象。
 - **2026-12-26 修复注册服务名 bug**：`lib/subagent-cleanup.js` 的 `registerSubagentCleanup` 原来写的是 `ctx.inject(['tools', 'subagents', 'workspaces', 'agents'], ...)` 并读取 `child.workspaces`；宿主真实 Cordis 服务名是 `workspaceRegistry`（`E:\dsh-multitask\.tmp-asar\pkgs\dsh-workspace\src\index.ts:211` 为 `super(ctx, 'workspaceRegistry')`，`:360` 为 `archivedSessionIds` getter，`:381` 为 `archiveSession`），`workspaces` 只是浏览器客户端 `dsh-api-workspace-controller` 的服务名。因此宿主侧 inject 回调永不触发，`tools.register` 从未执行，工具未注册且日志无警告。现改为注入 `workspaceRegistry`，并以 `child.workspaceRegistry` 作为工具工厂的 `workspaces` 内部参数。同时新增 C9 注册路径回归测试并镜像到 `docs/test/subagent-cleanup.mjs`（两份仅 import 路径不同）。
+- **2026-12-26 新增子代理自动清理（本地已改，待协调者提交；尚未推送）**：Multitask 设置页在「子代理停滞看门狗」与「子代理上下文压缩」之间新增「子代理自动清理」卡（`multitask.autoCleanup.threshold`，默认 **25**，`0` 关闭）。宿主 `lib/index.js` 新增第 4 个 volatile 字段 `autoCleanup` 及 `normalizeAutoCleanupSettings` / `readAutoCleanup`；`lib/subagent-cleanup.js` 在手动 `cleanup_subagents` 之外新增 `createSubagentAutoCleanup` / `registerSubagentCleanup` 的 watcher 注册与事件监听。详见 §7.5。参考依据：`E:\dsh-multitask\.tmp-asar\pkgs\dsh-subagent\lib\index.js:2015`（`subagent/start`）、`:2172`（`subagent/end`，携带 `stopReason` 与 `parentSessionId`）、`subagent-watchdog.mjs:551` 的 `ctx.effect(() => () => …)` 用法、`approval-gate.mjs:2659` 的 `ctx.on(..., { global: true })` 用法。
 - **测试结果（2026-12-26）**：`test/subagent-cleanup.mjs` 9/9（C1–C9，含 C9）；`docs/test/subagent-cleanup.mjs` 9/9；`test/repo-consistency.mjs` 53/53；`docs/test/repo-consistency.mjs` 53/53；`docs/test/dsh-0.3-compat.mjs` 9/9；`docs/test/worker-guard.mjs` 9/9；`node --check lib/subagent-cleanup.js` 通过。C9 判别力已验证：用修复前的 `lib/subagent-cleanup.js`（`git show HEAD` 临时副本）跑新测试为 8/9、C9 FAIL（`注入依赖必须包含 workspaceRegistry：tools,subagents,workspaces,agents`）。已知既有失败与本次无关、未修改被测代码：`docs/test/compaction-settings.mjs` 23/24（C7a golden 指纹不符）；`docs/test/task-key.mjs` 20 组 / 14 过 / 6 失败（T2、T2b、T5、T5b、A2、A3）。
 - **协调者保留集（`DEFAULT_KEEP`）27 个名字** = 原 21 + `cleanup_subagents` + `timeline_tree` / `timeline_tasks` / `timeline_pull` / `timeline_read` / `timeline_reply`；G3 标题与失败文案都写「期望 27 个」。
 - **worker 黑名单 6 项**：`cleanup_subagents`、`subagent`、`subagent_fork`、`subagent_minimal`、`subagent_ptc`、`subagent_preset`；W1 标题已改为按 `UNUSABLE.length` 显示 6 个。PR 的 0.3 `restrict()` 分支保留，`cleanup_subagents` 在两种宿主上都进 deny。
@@ -77,8 +78,8 @@ workspaceRegistry.archivedSessionIds
 
 设计取舍：
 
-- **不做全局设置页**。用户明确说过：设置界面没法精确到「哪个会话、清哪些内容」；让会话清理自己的树更合理。
-- **不做后台自动清理守护进程**。清理是用户显式意图；skill 只在用户提到清理时加载，模型再调用工具。
+- **不做按会话/按名的全局设置页**。设置只提供“自动清理阈值”一个全局旋钮；精确到「哪个会话、清哪些内容」仍由 `cleanup_subagents` 工具完成，每个根会话独立统计与清理，不影响其他会话。
+- **自动清理是可选的后台兜底，不是替代工具**。阈值默认 25（填 `0` 关闭），只归档已结束且非 external、未归档的子代理，运行中跳过；手动 `cleanup_subagents` 保持原行为与输出契约。watcher 监听生命周期事件并按根会话防抖，另有 60 秒低频兜底巡检。
 - **工具全局注册、但 root-only**。这样即使某个会话没有启用 Multitask preset，也能清理自己的树；同时 worker 不能归档兄弟。
 - **归档而不是删除**。可逆，保留 transcript，符合 DSH 现有生命周期。
 - **UI 过滤而不是改 catalog**。catalog 是投影日志，不应为了界面效果破坏持久数据。
@@ -262,18 +263,20 @@ node --check 'C:\Users\Senguk\.dsh\profiles\web\node_modules\dsh-better-sidebar\
 
 `E:\dsh-multitask\lib\subagent-cleanup.js`：
 
-- `archivedIdsOf(workspaces)`：第 181 行。同时兼容：
+- `archivedIdsOf(workspaces)`：第 208 行（严格读取版 `readArchivedIdsStrict` 第 238 行：读不到返回 `null`，自动清理直接跳过本次并记录，不把归档集合当空集）。同时兼容：
   - 宿主服务 getter：`workspaceRegistry.archivedSessionIds`（调用时参数名仍是 `workspaces`）
   - 客户端式快照：`workspaces.list.getSnapshot().archivedSessionIds`
-- `createSubagentCleanupTool(services)`：第 296 行；内部参数名保留 `workspaces` 作为兼容名。
-- `registerSubagentCleanup(ctx, warn)`：第 412 行；使用 `ctx.inject(['tools', 'subagents', 'workspaceRegistry', 'agents'])` 延迟注册（第 418 行），回调里把 `child.workspaceRegistry` 作为 `workspaces` 传给工具工厂（第 429 行）。
+- `createSubagentCleanupTool(services)`：第 472 行；内部参数名保留 `workspaces` 作为兼容名。共享的筛选/归档核心：`partitionDescendants`（第 293 行）、`isDelegatedChild`（第 354 行）、`isRootAgent`（第 385 行）、`sanitizeThreshold`（第 400 行）。
+- 自动清理核心 `createSubagentAutoCleanup(services = {}, options = {})`：第 566 行，导出常量 `AUTO_CLEANUP_DEFAULT_THRESHOLD = 25`（第 42 行）、防抖 250ms（第 45 行）、60 秒兜底（第 47 行）；返回 `{ notifyConfigChanged, sweepLiveRoots, scheduleRoot, runRootNow, observeStart, observeEnd, observeAgentCreated, flushPending, dispose, … }`（约第 1017 行）。事件映射与去重：`subagent/start` 建 childId→rootId；`subagent/end` 反查 root，找不到时 sweep 全部 live root；`agent/created` 仅处理 root；`loader/volatile-update` 通过 `notifyConfigChanged()` 触发；`dispose()` 取消定时器与在途检查（第 973 行）。
+- `registerSubagentCleanup(ctx, warn = () => {}, options = {})`：第 1042 行；使用 `ctx.inject(['tools', 'subagents', 'workspaceRegistry', 'agents'])` 延迟注册（第 1104 行附近把 `workspaceRegistry` 传给工具工厂）。在 `child` 上用 `child.on('subagent/start' | 'subagent/end' | 'agent/created' | 'loader/volatile-update', handler, { global: true })` 监听，并用 `child.effect(() => () => watcher.dispose())` 兜底释放；`fake ctx` 缺 `.on`/`.effect` 时安静跳过 watcher（不影响手动工具与 C9）。返回 `{ notifyConfigChanged }`（降级时返回带 no-op `notifyConfigChanged` 的对象或 `undefined`，调用方安全调用）。
 - 服务名依据：`E:\dsh-multitask\.tmp-asar\pkgs\dsh-workspace\src\index.ts:211`（`super(ctx, 'workspaceRegistry')`）、`:360`（`archivedSessionIds` getter）、`:381`（`archiveSession`）。`workspaces` 只是浏览器客户端 `dsh-api-workspace-controller` 的服务名，不能用于宿主 `ctx.inject`。
 
 `E:\dsh-multitask\lib\index.js`：
 
 - `cleanupSpecifier`：第 43 行。
 - 动态 import 与失败降级：第 61–68 行。
-- `registerSubagentCleanup(ctx, warn)` 调用：第 1183 行。
+- `AUTO_CLEANUP_FIELD_NAME`：第 202 行；`AUTO_CLEANUP_DEFAULT_THRESHOLD = 25`：第 205 行；`SCHEMA_UID.autoCleanup`：第 270 行；`autoCleanup` 与 `threshold` schema 节点：第 351 行起；`Config.normalize` 写入 volatile 引用：第 521 行；`normalizeAutoCleanupSettings`：第 682 行；`readAutoCleanup`：第 707 行。
+- `registerSubagentCleanup(ctx, warn, { readThreshold })` 调用：第 1270 行（`apply()` 中捕获返回值，供热更新使用）。
 
 ---
 
@@ -410,6 +413,38 @@ Skill 的执行规则：
 - Web profile：只把修复后的 `lib/subagent-cleanup.js` 复制到 `C:\Users\Senguk\.dsh\profiles\web\node_modules\dsh-multitask\lib\subagent-cleanup.js`，SHA256 与仓库一致；其它文件未动。desktop Junction 自动读到仓库源码。
 - 本地 main 先 FF 到远端 `d10c746`，再提交 2026-12-26 修复并普通 push 到 `dsh-multitask/main`（未 force）。推送后 `bump.yml` 可能再追加 release 提交，属正常现象。
 - 仍需用户完全重启 desktop 应用（不是刷新页面）后验收；若日志出现 `SUBAGENT-CLEANUP-ENGAGED`、工具列表出现 `cleanup_subagents` 即修复生效。
+
+## 7.5 2026-12-26 自动清理阈值与 watcher
+
+**配置（`lib/index.js`）**：新增第 4 个 volatile 字段 `autoCleanup`（schema `{ threshold: number }`，默认 `{ threshold: 25 }`）；导出 `AUTO_CLEANUP_FIELD_NAME`、`AUTO_CLEANUP_DEFAULT_THRESHOLD = 25`、`normalizeAutoCleanupSettings`、`readAutoCleanup`。清洗规则：缺失 / 非数字 / `NaN` / `±Infinity` / 字符串 / `{}` → 25；`0` 或负数 → 0（关闭）；正数四舍五入并钳制到 `Number.MAX_SAFE_INTEGER`；永不抛错。`Config.dict` 根节点包含 `autoCleanup`，`Config.validate` 返回 volatile 引用；`apply()` 把 `{ readThreshold: () => readAutoCleanup(config).threshold }` 交给 `registerSubagentCleanup`，并在 `loader/volatile-update` 监听里调用其返回值的 `notifyConfigChanged()`，保证设置修改即时生效。
+
+**流程（`lib/subagent-cleanup.js`）**：
+- 自动路径按每个 root 会话独立统计 `subagents.listDescendants(rootId)`：排除 diagnostic、`mode === 'external'`、已归档（严格读取 `archivedSessionIds`，读取失败跳过本次并记录），跳过 `agents.get(id)?.status === 'running'`；数量 `>= threshold`（且 `threshold > 0`）时按深度从深到浅归档全部 eligible，`archiveSession(id, { stopActivity: false })`；单条失败继续并记录（日志去重/限频，标记 `dsh-multitask: SUBAGENT-AUTO-CLEANUP`）。
+- 触发：`ctx.on(..., { global: true })` 监听 `subagent/start`（建 childId→rootId 映射）、`subagent/end`（按映射或 `agents.get(parentSessionId)` → `subagents.rootOf` 找 root；找不到则 sweep 全部 live root）、`agent/created`（仅 root，调度该 root 检查）、`loader/volatile-update` 经 `notifyConfigChanged()` 触发全量检查；初始做一次 sweep；60 秒低频兜底 `setInterval(...).unref?.()`。每 root 250ms 防抖、in-flight 去重与 queued 补跑；`dispose()` 取消定时器/监听/在途检查；所有回调同步返回并内部 catch，异常只 warn 一次。
+- 兼容：`fake ctx` 缺 `.on`/`.effect` 时安静跳过 watcher（不影响手动工具与 C9）；`cleanup_subagents` 手动工具行为与输出契约不变（C1–C9 继续通过）。
+
+**客户端（`lib/client.js`）**：en/zh 字典新增自动清理文案；`AutoCleanupController` 读写 `multitask.autoCleanup` 整块 volatile（保留未知键、冲突/失败/saving 处理与现有控制器一致）；`AutoCleanupSection` 复用 `LimitRow`（`floor: 0`，`textKey`/`failedKey`/`invalidAutoCleanup`）；`MultitaskSection` 顺序严格为看门狗 → 自动清理 → 压缩。
+
+**测试**：新增 `test/subagent-auto-cleanup.mjs`（18 用例 A1–A18，201 断言）并镜像到 `docs/test/subagent-auto-cleanup.mjs`（两份仅 import 路径前缀差异），覆盖配置清洗/默认值/volatile 引用、阈值边界（24/25/恰好）、running 跳过、已归档与 external/diagnostic 不计、每 root 隔离与深度优先、`threshold = 0` 关闭、热更新通知、单条失败继续、`dispose` 后不响应、事件映射与 fallback、防抖/去重、`registerSubagentCleanup` 注册事件（`global: true`）与释放、回调内部吞异常。`repo-consistency` 增补 B4（四字段与 schema）、B4b（清洗规则）、B4c（客户端默认值/节顺序/接线）断言。
+
+**2026-12-26 自动清理复测**：
+
+| 检查 | 结果 |
+|---|---|
+| `node --check`（`lib/index.js`、`lib/subagent-cleanup.js`、`lib/client.js` 及测试/镜像 6 份） | 全部通过 |
+| `node test/subagent-cleanup.mjs` | **9/9 passed** |
+| `node docs/test/subagent-cleanup.mjs` | **9/9 passed** |
+| `node test/subagent-auto-cleanup.mjs` | **18/18 passed，201 assertions** |
+| `node docs/test/subagent-auto-cleanup.mjs` | **18/18 passed，201 assertions** |
+| `node test/repo-consistency.mjs` | **55 通过，0 失败** |
+| `node docs/test/repo-consistency.mjs` | **55 通过，0 失败** |
+| `node docs/test/dsh-0.3-compat.mjs` | **9/9 passed** |
+| `node docs/test/worker-guard.mjs` | **9/9 通过** |
+| `node docs/test/coordinator-prompt-contract.mjs` | **17/17，全绿** |
+| `node docs/test/compaction-settings.mjs`（既有） | 23/24，FAIL 1（C7a golden，既有） |
+| `node docs/test/task-key.mjs`（既有） | 仍为既有失败（T2/T2b/T5/T5b/A2/A3） |
+
+**状态**：以上改动仅在工作区，尚未提交/推送，留给协调者统一提交；未触碰 profile 安装目录、DSH 原生文件、Better Sidebar 或 stash。
 
 ---
 
@@ -789,3 +824,53 @@ node --check $p
 **root-only 工具归档 session → workspaceRegistry 记录 archived id → Better Sidebar 用同一个 archived id 过滤 catalog 节点。**
 
 如果你只做其中一层，用户会看到“工具说清理成功，但树里还在”或“树里没了，官方列表还在”。两层都验证，再交付。
+
+---
+
+## 16. 顶部原生子代理下拉的归档过滤（2026-12-26，`lib/subagent-catalog-filter.js`）
+
+### 16.1 目标与实现位置
+
+- 目标：清理/归档子代理后，DSH 顶部原生「N 个子代理」下拉（`@deepseek-ai/dsh-client-ui-subagent` 的 `CatalogDropdown`，读 `projectionsBySession[root].values.subagentCatalog`）不再显示已归档子代理；由本插件实现，**不改 DSH 原生 UI 文件**。安装插件即生效，卸载插件恢复原生行为。
+- 方案：宿主侧包装 `subagentCatalog` 投影的 `wire.view`；客户端在归档集合变化后刷新投影缓存。
+- **`lib/subagent-catalog-filter.js`**（新增，约 360 行）：
+  - 导出 `SUBAGENT_CATALOG_KEY = 'subagentCatalog'`（L50）、`ARCHIVE_FILTER_MARKER = 'dshMultitaskArchiveFilter'`（L53）、`ARCHIVE_FILTER_SERVICES = ['sessionProjections','workspaceRegistry']`（L56）、`DEFAULT_RETRY_MS = 500`（L59）、`DEFAULT_MAX_ATTEMPTS = 20`（L61）、纯函数 `filterArchivedCatalogEntries(entries, archivedIds)`（L93）、`installSubagentCatalogArchiveFilter(ctx, warn = () => {}, options = {})`（L292）。
+  - `filterArchivedCatalogEntries`：非数组原样返回；归档集合为空/无命中时返回**原数组**（保持 identity）；数组与 `Set` 都接受；命中时返回保持原顺序的新数组；无 `id` 的条目、`null` 条目保留。
+  - 安装：`ctx.inject(['sessionProjections','workspaceRegistry'], child => …)`，读 `child.sessionProjections.registrations.get('subagentCatalog').def.wire`；`wire.view` 非函数则有限重试（`attempt` L192、`scheduleRetry` L166；`timer.unref?.()`）；重试用尽 warn 一次 `dsh-multitask: SUBAGENT-CATALOG-FILTER-SKIPPED reason=registration-unavailable … (missing=…)`。
+  - 包装（L223）：保留 `this` 与参数；原生 view 抛错则返回 `undefined`（不向宿主抛）；非数组原样返回；每次调用实时读 `child.workspaceRegistry.archivedSessionIds`，getter 抛错则返回原数组；过滤结果无变化返回原数组。包装带 `Object.defineProperty(wrapped, 'dshMultitaskArchiveFilter', { value: true })`；已带标记的 `wire.view` 视为已安装，不二次包装、不接管还原。
+  - 清理（`restore` L139，`child.effect` L158，标签 `dsh-multitask: subagentCatalog archive filter`）：停 timer；仅当 `wire.view === wrapped` 时还原为 `originalView`。`ctx.inject` 不可用/抛错、`effect` 抛错、`wire.view` 只读等路径全部 warn 并降级，不抛错到宿主。
+- **`lib/index.js`**：L44 新增 `catalogFilterSpecifier = new URL('./subagent-catalog-filter.js', import.meta.url)`（L53 带 `entryQuery`）；L78-86 沿用 cleanup 模块同款动态 import + 失败降级（只 warn）；L1295 在 `apply()` 里 `registerSubagentCleanup(...)` 之后调用 `installSubagentCatalogArchiveFilter(ctx, warn)` —— `enabled: false` 提前 return 时不安装。
+- **`lib/client.js`**：L2449 `bindArchiveProjectionRefresh(ctx)`，L2660 在 `apply()` 末尾（`multitask-running` 槽注册 L2655 之后）调用；主 `inject` 数组未改。
+- 测试：`test/subagent-catalog-filter.mjs`（镜像 `docs/test/subagent-catalog-filter.mjs`，仅 import 路径不同），9 个用例；`test/repo-consistency.mjs` 与镜像新增 B4d 静态断言组（现 56 组）；`docs/test/README.md` 运行清单加入 `node docs/test/subagent-catalog-filter.mjs`。
+- 文档：`README.md` / `README.zh.md` 新增「Archived Subagents in the top dropdown」/「顶部下拉里的已归档子代理」小节（L277 起）；`docs/DESIGN.md`（L1489）/`docs/DESIGN_zh.md`（L2238）追加同名设计章节。
+
+### 16.2 客户端刷新逻辑
+
+- 订阅 `workspaces.list`（`getSnapshot()` 取 `archivedSessionIds`，合并数组/`Set` 为签名，`subscribe(onChange)`）。
+- 签名不变不触发；变化后防抖 50 ms 调 `sessions.handleConnected?.()`，否则 `sessions.manager?.handleConnected?.()`，否则 `void sessions?.refresh?.()`。之所以优先 `handleConnected()`：`manager.handleConnected()` 会清空全部 projectionStores、刷新列表并重载已加载父会话的投影；`projectionStore.apply` 对 `seq <= row.seq` 丢弃同 seq 更新，只调 `refresh()` 可能拿不到新 view 结果。
+- 服务通过可选 `ctx.inject(['workspaces','sessions'], …)` 获取，缺失或订阅失败安静跳过；订阅与 timer 由 `child.effect(() => dispose, 'dsh-multitask: archive projection refresh')` 释放。
+
+### 16.3 副作用（有意保留）
+
+- 过滤作用在 `subagentCatalog` 投影本身：已归档子代理会同时从顶部下拉与计数、面包屑切换器、以及模型侧 `list_agents` / `listDescendants` 中消失（`dsh-subagent/src/list-children.ts` 经 `sessionQuery.observeSession(...).projections.values.subagentCatalog` 读取；`dsh-session-query/src/observation.ts` 走 `sessionProjections.snapshot()`）。
+- 不删除 catalog 记录/transcript；`catalogOf` 直接调用定义原始 `wire.view`，运行期名字预留（`@` 引用等）不受名字过滤影响。取消归档后下一次刷新恢复可见。
+- 卸载插件会还原 `wire.view`，但已打开的浏览器可能需要刷新页面或重连后才重载投影；客户端订阅随插件卸载解除。
+
+### 16.4 私有缝风险与 DSH 升级降级
+
+- 依赖两个私有结构：`SessionProjectionRegistry.registrations`（`dsh-session-projection/src/index.ts` L283 的私有 Map）与 `ErasedDefinition.wire.view` 可写（L214-226）。当前宿主里 registry 的 erased wire（L399 附近 `state => wire.view(state as S)`）与 `snapshot()`、drive 等路径都经 `def.wire.view` 求值，所以替换有效。
+- 若 DSH 升级改了注册名、`registrations` 不可达、`wire.view` 不可写/非函数：安装器 20×500 ms 重试后 warn 一次 `SUBAGENT-CATALOG-FILTER-SKIPPED`（或 `reason=wrap-failed` 等），顶部恢复显示全部子代理；自动清理/归档与插件其余功能不受影响。客户端刷新订阅在服务形态变化时同样安静跳过。
+
+### 16.5 测试结果（2026-12-26）
+
+- `node --check lib/subagent-catalog-filter.js` / `lib/index.js` / `lib/client.js`：均 exit 0。
+- `node test/subagent-catalog-filter.mjs`：9/9 passed；`node docs/test/subagent-catalog-filter.mjs`：9/9 passed。
+- `node test/repo-consistency.mjs`：56/56（新增 B4d）；`node docs/test/repo-consistency.mjs`：56/56。
+- 自动清理回归：`node test/subagent-auto-cleanup.mjs`、`node docs/test/subagent-auto-cleanup.mjs`：18/18 passed（201 assertions）；`node test/subagent-cleanup.mjs`、`node docs/test/subagent-cleanup.mjs`：9/9 passed。
+- 其它契约：`docs/test/dsh-0.3-compat.mjs` 9/9 passed；`docs/test/worker-guard.mjs` 9/9 通过；`docs/test/coordinator-prompt-contract.mjs` 全绿（0 FAIL）。
+
+### 16.6 Web profile 安装副本同步（2026-12-26）
+
+- 同步文件：`lib/index.js`、`lib/client.js`、`lib/subagent-cleanup.js`、`lib/subagent-catalog-filter.js`（新建）、`README.md`、`README.zh.md`、`package.json`、`docs/DESIGN.md`、`docs/DESIGN_zh.md` 到 `C:\Users\Senguk\.dsh\profiles\web\node_modules\dsh-multitask\`；9 个文件逐文件 SHA256 与仓库一致（同步后实测 all_same=True）。
+- 同步前备份：`C:\Users\Senguk\.dsh\profiles\web\node_modules\.dsh-multitask.backup-ui-filter-20261226-165317`（8 个既有文件；新增的 `subagent-catalog-filter.js` 原本不存在）。回滚时把备份目录文件按相对路径复制回即可。
+- 本次未改 Web profile 配置、Better Sidebar 或 desktop；desktop 经 junction 自动读仓库。未 restart/stop 任何进程。

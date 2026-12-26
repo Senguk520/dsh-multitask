@@ -48,6 +48,8 @@ node docs/test/coordinator-prompt-contract.mjs
 node docs/test/interrupt-before-send.mjs
 node docs/test/subagent-watchdog.mjs
 node docs/test/subagent-cleanup.mjs
+node docs/test/subagent-auto-cleanup.mjs
+node docs/test/subagent-catalog-filter.mjs
 node docs/test/watchdog-settings.mjs
 node docs/test/approval-wait-registry.mjs
 node docs/test/approval-gate-rules.mjs

@@ -2234,3 +2234,19 @@ workspace-write mode]`。）**审批与它无关**：审批只决定「要不要
 - 「读文件、查元数据、改文件」这类任务**始终派得出去**；
 - 「跑构建、跑测试、执行命令」在自动补落地后**照常可用**；仍在被拒时说明上面那两种可能，
   而不是「减震器装错了位置」或「子代理坏了」—— 那两种解释在只读路径仍然可用这一点上就站不住。
+
+## 已归档子代理从原生 `subagentCatalog` 投影里过滤掉（`subagent-catalog-filter.js`）
+
+宿主的 `subagentCatalog` 投影（属于 `@deepseek-ai/dsh-session-projection` / `@deepseek-ai/dsh-subagent`）喂给的不只是头部计数：会话顶部原生「N 个子代理」下拉（`@deepseek-ai/dsh-client-ui-subagent` 的 `CatalogDropdown`）、面包屑切换器、以及模型侧 `list_agents` / `listDescendants` 工具都读它。归档一个会话（自动清理、手动归档或 `cleanup_subagents`）只是把 id 写进 `workspaceRegistry.archivedSessionIds`，投影本身仍会列出已归档的子代理。
+
+**过滤放在哪。** `lib/subagent-catalog-filter.js` 导出 `installSubagentCatalogArchiveFilter(ctx, warn, options)`。`lib/index.js` 以与 `subagent-cleanup.js` 相同的方式懒加载它（失败只 warn 的降级），并在 `apply()` 里紧接 `registerSubagentCleanup(...)` 之后调用 —— 所以 `enabled: false` 时不会安装。安装器通过 `ctx.inject` 向 Cordis 要 `['sessionProjections', 'workspaceRegistry']`，取 `child.sessionProjections.registrations.get('subagentCatalog').def.wire`，用包装函数替换 `wire.view`。
+
+**包装函数做什么。** 用相同的 `this` 与参数调用原始 view；返回值不是数组就原样返回；每次调用都实时读取 `child.workspaceRegistry.archivedSessionIds`（数组和 `Set` 都支持），删掉 `id` 已归档的条目。没删任何条目时**按 identity 返回原数组**，让投影不发布无意义的更新；删了则返回保持原顺序的新数组。包装函数带 `dshMultitaskArchiveFilter = true` 标记，第二次安装看到标记就不再叠加包装。`child.effect` 在卸载时清掉重试 timer，并把 `wire.view` 还原为原始 view —— 但仅当 `wire.view` 仍是我们的包装（被别的代码换掉就不动）。
+
+**私有缝与降级。** `SessionProjectionRegistry.registrations` 在当前宿主是私有字段，`ErasedDefinition.wire.view` 是普通可写属性，registry 自己的 erased wire（`state => wire.view(state)`）与 `snapshot()` 都会调用它。如果 DSH 升级改了注册名、让 `registrations` 取不到、让 `wire.view` 不可写或不是函数，安装器会重试 `maxAttempts` 次（默认 20 次、每 500 ms、timer 会 `unref`），然后记一条 `dsh-multitask: SUBAGENT-CATALOG-FILTER-SKIPPED reason=…` 警告并安静退让。不会有异常抛进宿主：原生 view 抛错时返回 `undefined`，`archivedSessionIds` getter 抛错时返回未过滤的原数组。
+
+**客户端刷新。** 只有宿主过滤不会更新已经打开的会话，因为客户端缓存了投影。`lib/client.js` 新增 `bindArchiveProjectionRefresh(ctx)`（在 `apply()` 里调用）：可选地注入 `['workspaces', 'sessions']`，订阅 `workspaces.list`，比较 `archivedSessionIds` 的签名，变化后防抖 50 ms 调 `sessions.handleConnected()`（否则 `sessions.manager.handleConnected()`，再否则 `sessions.refresh()`），让投影 store 被清空并重新载入已加载根会话的投影。订阅与待触发的 timer 由标签为 `dsh-multitask: archive projection refresh` 的 `child.effect` 释放。服务缺失则安静跳过；主 `inject` 列表没有新增依赖。
+
+**副作用（有意如此）。** 因为过滤作用在投影本身上，已归档子代理会从 `subagentCatalog` 的所有读取方消失：头部下拉与计数、面包屑切换器、以及模型侧的 `list_agents` / `listDescendants`。目录记录与对话记录不会删除；取消归档后下一次刷新重新可见。卸载插件会还原原生 view，但已经打开的浏览器可能需要重连或刷新页面后完整列表才会回来。
+
+**测试。** `test/subagent-catalog-filter.mjs`（镜像 `docs/test/subagent-catalog-filter.mjs`）覆盖纯过滤函数、identity/无变化、归档集合实时变化、inject 依赖、标记/不叠加包装、effect 还原、注册延迟出现的重试、重试用尽只警告一次、私有缝缺失/不可写时的降级，以及包装函数兜底。`test/repo-consistency.mjs` / `docs/test/repo-consistency.mjs` 增加 B4d 静态断言组（宿主安装调用、客户端订阅、`multitask-running` 仍在）。
