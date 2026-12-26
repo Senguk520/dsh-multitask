@@ -918,6 +918,12 @@ test('B4e ★ 模型判定开关与最低阈值：客户端确认弹窗/allowZer
     '模型判定模式应有可 grep 的跳过/失败/提示日志与 mode 标记',
   )
   assert(
+    cleanup.includes("typeof rootAgent?.steer === 'function'") &&
+      cleanup.includes("delivery === 'steer' ? rootAgent.steer(message) : rootAgent.followup(message)") &&
+      cleanup.includes('delivery=${delivery}'),
+    '模型判定应优先 rootAgent.steer，仅在 steer 缺失时回退 followup，并在日志/结果标明 delivery',
+  )
+  assert(
     /readSettings:\s*\(\)\s*=>\s*readAutoCleanup\(config\)/.test(host),
     'lib/index.js 的 apply() 应以 readSettings 实时传递 { threshold, modelDecides }',
   )

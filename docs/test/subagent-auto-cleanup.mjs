@@ -84,11 +84,17 @@ function makeFixture(options = {}) {
   }
   const rowsByRoot = new Map()
   const agentMap = new Map()
+  const steers = []
   const followups = []
+  let steerHandler = options.steer
   let followupHandler = options.followup
   const makeRootEntry = (rootId) => ({
     id: rootId,
     live: true,
+    steer(message) {
+      steers.push({ rootId, message })
+      return typeof steerHandler === 'function' ? steerHandler(rootId, message, fixture) : undefined
+    },
     followup(message) {
       followups.push({ rootId, message })
       return typeof followupHandler === 'function' ? followupHandler(rootId, message, fixture) : undefined
@@ -229,6 +235,7 @@ function makeFixture(options = {}) {
     listCalls,
     rowsByRoot,
     agentMap,
+    steers,
     followups,
     registerChild,
     addRoot,
@@ -247,6 +254,9 @@ function makeFixture(options = {}) {
     },
     setMaxActiveThrows(next) {
       maxActiveThrows = next
+    },
+    setSteerHandler(next) {
+      steerHandler = next
     },
     setFollowupHandler(next) {
       followupHandler = next
@@ -993,7 +1003,7 @@ async function run() {
     }
   })
 
-  await test('A21 modelDecides=true：达阈值不归档，followup 收到合法 UserMessage 与完整候选/prompt', async () => {
+  await test('A21 modelDecides=true：达阈值不归档，优先 steer 收到合法 UserMessage 与完整候选/prompt', async () => {
     const fixture = makeFixture({
       maxActive: 2,
       rows: [row('c0', 'team/alpha', { mode: 'continuable' })],
@@ -1015,7 +1025,7 @@ async function run() {
         ],
       })
       await watcher.flush()
-      assert(fixture.followups.length === 0 && fixture.archiveLog.length === 0, '低于阈值时不应 followup 或归档')
+      assert(fixture.steers.length === 0 && fixture.followups.length === 0 && fixture.archiveLog.length === 0, '低于阈值时不应 steer/followup 或归档')
 
       fixture.addRows('root', [
         row('c1', 'team/beta', { mode: 'continuable' }),
@@ -1027,12 +1037,13 @@ async function run() {
       assert(result.mode === 'model-decision', `结果 mode 应为 model-decision：${JSON.stringify(result)}`)
       assert(result.triggered === true && result.prompted === 3 && result.eligible === 3, `应提示 3 个候选：${JSON.stringify(result)}`)
       assert(result.skipped === 'model-decision' && result.skippedRunning === 1, `结果应标识 model-decision 且跳过 1 个运行中：${JSON.stringify(result)}`)
-      assert(result.threshold === 3 && result.configuredThreshold === 3 && result.maxActive === 2, '结果应包含阈值与并行上限')
+      assert(result.threshold === 3 && result.configuredThreshold === 3 && result.maxActive === 2 && result.delivery === 'steer', `结果应包含阈值、并行上限与 delivery=steer：${JSON.stringify(result)}`)
       assert(fixture.archiveLog.length === 0 && fixture.archived.size === 0, '模型判定模式不得直接归档')
-      assert(fixture.followups.length === 1 && fixture.followups[0].rootId === 'root', '应只调用一次 rootAgent.followup')
+      assert(fixture.steers.length === 1 && fixture.steers[0].rootId === 'root', '应只调用一次 rootAgent.steer')
+      assert(fixture.followups.length === 0, 'steer 可用时不得调用 rootAgent.followup')
 
-      const message = fixture.followups[0].message
-      assert(message !== null && typeof message === 'object', 'followup 应收到 UserMessage 对象')
+      const message = fixture.steers[0].message
+      assert(message !== null && typeof message === 'object', 'steer 应收到 UserMessage 对象')
       assert(typeof message.id === 'string' && message.id.length > 0, `message.id 应为非空字符串：${message.id}`)
       assert(message.role === 'user', `message.role 应为 user：${message.role}`)
       assert(Array.isArray(message.content) && message.content.length === 1, 'message.content 应为单元素数组')
@@ -1051,13 +1062,13 @@ async function run() {
       }
       assert(!text.includes('run-1') && !text.includes('team/running'), '运行中的子代理不应出现在候选列表')
       assert(text.includes('本次列出全部候选（3 个）'), '首次提示应说明列出全部候选')
-      assert(fixture.logs.some((entry) => entry.level === 'info' && entry.message.includes('mode=model-decision prompt-queued=new:3 total:3')), `应记录 prompt-queued 日志：${JSON.stringify(fixture.logs)}`)
+      assert(fixture.logs.some((entry) => entry.level === 'info' && entry.message.includes('mode=model-decision prompt-queued=new:3 total:3 delivery=steer')), `应记录 prompt-queued 与 delivery=steer 日志：${JSON.stringify(fixture.logs)}`)
     } finally {
       watcher.dispose()
     }
   })
 
-  await test('A22 模型模式防重复提示：同一候选不重复 followup、新候选只列新增、低于阈值后重置', async () => {
+  await test('A22 模型模式防重复提示：同一候选不重复 steer、新候选只列新增、低于阈值后重置', async () => {
     const fixture = makeFixture({
       maxActive: 2,
       rows: [
@@ -1070,19 +1081,19 @@ async function run() {
     const watcher = makeWatcher(fixture, { readSettings: () => settings })
     try {
       const first = await watcher.runRootNow('root')
-      assert(first.triggered === true && first.prompted === 3 && fixture.followups.length === 1, `首次应提示 3 个：${JSON.stringify(first)}`)
-      const prompt1 = fixture.followups[0].message.content[0].text
+      assert(first.triggered === true && first.prompted === 3 && fixture.steers.length === 1, `首次应提示 3 个：${JSON.stringify(first)}`)
+      const prompt1 = fixture.steers[0].message.content[0].text
       for (const expected of ['alpha-one', 'alpha-two', 'alpha-three']) assert(prompt1.includes(expected), `首次 prompt 应包含 ${expected}`)
 
       const second = await watcher.runRootNow('root')
       assert(second.triggered === false && second.prompted === 0 && second.skipped === 'already-prompted', `同一候选集合不应重复提示：${JSON.stringify(second)}`)
-      assert(fixture.followups.length === 1 && fixture.archiveLog.length === 0, '重复检查不应追加 followup 或归档')
+      assert(fixture.steers.length === 1 && fixture.archiveLog.length === 0, '重复检查不应追加 steer 或归档')
 
       fixture.addRows('root', [row('a4', 'team/beta-new')])
       const third = await watcher.runRootNow('root')
       assert(third.triggered === true && third.prompted === 1 && third.eligible === 4, `新增候选应触发 1 条新提示：${JSON.stringify(third)}`)
-      assert(fixture.followups.length === 2, '新候选出现后应再次 followup')
-      const prompt2 = fixture.followups[1].message.content[0].text
+      assert(fixture.steers.length === 2, '新候选出现后应再次 steer')
+      const prompt2 = fixture.steers[1].message.content[0].text
       assert(prompt2.includes('beta-new') && prompt2.includes('sessionId: a4'), '第二次 prompt 应包含新候选')
       for (const oldName of ['alpha-one', 'alpha-two', 'alpha-three', 'sessionId: a1', 'sessionId: a2', 'sessionId: a3']) {
         assert(!prompt2.includes(oldName), `第二次 prompt 不应重复列出旧候选 ${oldName}：${prompt2}`)
@@ -1092,7 +1103,7 @@ async function run() {
       assert(third.promptedIds.length === 1 && third.promptedIds[0] === 'a4', 'promptedIds 应只含新候选')
 
       const fourth = await watcher.runRootNow('root')
-      assert(fourth.skipped === 'already-prompted' && fixture.followups.length === 2, '再次检查不应重复提示新候选')
+      assert(fourth.skipped === 'already-prompted' && fixture.steers.length === 2, '再次检查不应重复提示新候选')
 
       // Drop below threshold: the per-root prompted set must reset.
       fixture.archived.add('a1')
@@ -1102,22 +1113,23 @@ async function run() {
       fixture.archived.delete('a1')
       fixture.archived.delete('a2')
       const afterReset = await watcher.runRootNow('root')
-      assert(afterReset.triggered === true && afterReset.prompted === 4 && fixture.followups.length === 3, `低于阈值后再次达阈值应重新提示全部 4 个：${JSON.stringify(afterReset)}`)
-      const prompt3 = fixture.followups[2].message.content[0].text
+      assert(afterReset.triggered === true && afterReset.prompted === 4 && fixture.steers.length === 3, `低于阈值后再次达阈值应重新提示全部 4 个：${JSON.stringify(afterReset)}`)
+      const prompt3 = fixture.steers[2].message.content[0].text
       for (const expected of ['alpha-one', 'alpha-two', 'alpha-three', 'beta-new']) {
         assert(prompt3.includes(expected), `重置后的 prompt 应包含 ${expected}`)
       }
       assert(prompt3.includes('本次列出全部候选（4 个）'), '重置后应重新视为首次提示')
 
-      const ids = new Set(fixture.followups.map((entry) => entry.message.id))
-      assert(ids.size === 3, '每次 followup 应生成不同的 message.id')
+      const ids = new Set(fixture.steers.map((entry) => entry.message.id))
+      assert(ids.size === 3, '每次 steer 应生成不同的 message.id')
+      assert(fixture.followups.length === 0, '优先 steer 时全程不得调用 followup')
       assert(fixture.archiveLog.length === 0, '模型判定模式全程不应自动归档')
     } finally {
       watcher.dispose()
     }
   })
 
-  await test('A23 无 live root agent / followup 非函数 / 抛错或 Promise 拒绝：不归档、不抛错、限频告警且可重试', async () => {
+  await test('A23 无 live root agent / steer 抛错或 Promise 拒绝：不归档、不抛错、限频告警且可重试', async () => {
     const fixture = makeFixture({ maxActive: 2, rows: finishedRows('f', 3) })
     const settings = { threshold: 3, modelDecides: true }
     const watcher = makeWatcher(fixture, { readSettings: () => settings })
@@ -1128,44 +1140,48 @@ async function run() {
       for (const result of [missing1, missing2]) {
         assert(result.triggered === false && result.prompted === 0 && result.skipped === 'model-decision-skipped', `无 root agent 时应跳过：${JSON.stringify(result)}`)
       }
-      assert(fixture.archiveLog.length === 0 && fixture.followups.length === 0, '无 root agent 时不得归档或 followup')
+      assert(fixture.archiveLog.length === 0 && fixture.steers.length === 0 && fixture.followups.length === 0, '无 root agent 时不得归档、steer 或 followup')
       const noRootWarns = fixture.logs.filter((entry) => entry.level === 'warn' && entry.message.includes('model-decision-skipped: no live root agent'))
       assert(noRootWarns.length === 1, `无 root agent 告警应限频为一次：${JSON.stringify(fixture.logs)}`)
 
       fixture.addRoot('root')
       const rootEntry = fixture.agentMap.get('root')
+      const originalSteer = rootEntry.steer
       const originalFollowup = rootEntry.followup
+      delete rootEntry.steer
       delete rootEntry.followup
       const notFunction = await watcher.runRootNow('root')
-      assert(notFunction.skipped === 'model-decision-skipped' && fixture.archiveLog.length === 0, `followup 非函数时应跳过：${JSON.stringify(notFunction)}`)
+      assert(notFunction.skipped === 'model-decision-skipped' && fixture.archiveLog.length === 0, `steer/followup 均非函数时应跳过：${JSON.stringify(notFunction)}`)
+      assert(fixture.steers.length === 0 && fixture.followups.length === 0, '无可投递方法时不应调用任何 spy')
+      rootEntry.steer = originalSteer
       rootEntry.followup = originalFollowup
 
-      fixture.setFollowupHandler(() => {
-        throw new Error('followup sync boom')
+      fixture.setSteerHandler(() => {
+        throw new Error('steer sync boom')
       })
       const syncFailed = await watcher.runRootNow('root')
-      assert(syncFailed.triggered === false && syncFailed.skipped === 'model-decision-failed' && fixture.archiveLog.length === 0, `followup 同步抛错应不归档：${JSON.stringify(syncFailed)}`)
-      assert(fixture.followups.length === 1, '同步抛错的那次调用应被 followup spy 记录')
-      assert(fixture.logs.some((entry) => entry.level === 'warn' && entry.message.includes('model-decision-failed: followup sync boom')), '应记录同步失败告警')
-      fixture.setFollowupHandler(undefined)
+      assert(syncFailed.triggered === false && syncFailed.skipped === 'model-decision-failed' && syncFailed.delivery === 'steer' && fixture.archiveLog.length === 0, `steer 同步抛错应不归档：${JSON.stringify(syncFailed)}`)
+      assert(fixture.steers.length === 1 && fixture.followups.length === 0, 'steer 同步抛错时不得回退 followup')
+      assert(fixture.logs.some((entry) => entry.level === 'warn' && entry.message.includes('model-decision-failed: steer sync boom') && entry.message.includes('delivery=steer')), '应记录 steer 同步失败告警与 delivery')
+      fixture.setSteerHandler(undefined)
       const recovered = await watcher.runRootNow('root')
-      assert(recovered.triggered === true && recovered.prompted === 3 && fixture.followups.length === 2, `同步失败后应允许重试：${JSON.stringify(recovered)}`)
+      assert(recovered.triggered === true && recovered.prompted === 3 && recovered.delivery === 'steer' && fixture.steers.length === 2 && fixture.followups.length === 0, `同步失败后应允许重试：${JSON.stringify(recovered)}`)
       assert(fixture.archiveLog.length === 0, '恢复提示后仍不应归档')
     } finally {
       watcher.dispose()
     }
 
     const rejectFixture = makeFixture({ maxActive: 2, rows: finishedRows('r', 3) })
-    rejectFixture.setFollowupHandler(() => Promise.reject(new Error('followup async boom')))
+    rejectFixture.setSteerHandler(() => Promise.reject(new Error('steer async boom')))
     const rejectWatcher = makeWatcher(rejectFixture, { readSettings: () => ({ threshold: 3, modelDecides: true }) })
     try {
       const queued = await rejectWatcher.runRootNow('root')
-      assert(queued.triggered === true && queued.prompted === 3 && rejectFixture.followups.length === 1, `Promise 拒绝前应已排队：${JSON.stringify(queued)}`)
+      assert(queued.triggered === true && queued.prompted === 3 && queued.delivery === 'steer' && rejectFixture.steers.length === 1 && rejectFixture.followups.length === 0, `Promise 拒绝前应已排队：${JSON.stringify(queued)}`)
       await delay(0)
-      assert(rejectFixture.logs.some((entry) => entry.level === 'warn' && entry.message.includes('model-decision-failed: followup async boom')), '应记录 Promise 拒绝告警')
-      rejectFixture.setFollowupHandler(undefined)
+      assert(rejectFixture.logs.some((entry) => entry.level === 'warn' && entry.message.includes('model-decision-failed: steer async boom') && entry.message.includes('delivery=steer')), '应记录 Promise 拒绝告警')
+      rejectFixture.setSteerHandler(undefined)
       const retried = await rejectWatcher.runRootNow('root')
-      assert(retried.triggered === true && retried.prompted === 3 && rejectFixture.followups.length === 2, `Promise 拒绝后应清除已询问标记并允许重试：${JSON.stringify(retried)}`)
+      assert(retried.triggered === true && retried.prompted === 3 && retried.delivery === 'steer' && rejectFixture.steers.length === 2 && rejectFixture.followups.length === 0, `Promise 拒绝后应清除已询问标记并允许重试：${JSON.stringify(retried)}`)
       assert(rejectFixture.archiveLog.length === 0, 'Promise 拒绝路径不得归档')
     } finally {
       rejectWatcher.dispose()
@@ -1178,7 +1194,7 @@ async function run() {
     try {
       const legacy = await legacyWatcher.runRootNow('root')
       assert(legacy.mode === 'deterministic' && legacy.archived === 3 && legacy.threshold === 3, `旧 readThreshold 接口应走确定性归档：${JSON.stringify(legacy)}`)
-      assert(legacyFixture.followups.length === 0, '旧 readThreshold 接口不得 followup')
+      assert(legacyFixture.steers.length === 0 && legacyFixture.followups.length === 0, '旧 readThreshold 接口不得 steer 或 followup')
     } finally {
       legacyWatcher.dispose()
     }
@@ -1192,7 +1208,7 @@ async function run() {
     try {
       const deterministic = await watcher.runRootNow('root')
       assert(deterministic.mode === 'deterministic' && deterministic.archived === 3, `关闭时应直接归档全部 eligible：${JSON.stringify(deterministic)}`)
-      assert(fixture.followups.length === 0 && fixture.archiveLog.length === 3, '关闭时不得调用 followup')
+      assert(fixture.steers.length === 0 && fixture.followups.length === 0 && fixture.archiveLog.length === 3, '关闭时不得调用 steer/followup')
       assert(fixture.archiveLog.every((entry) => entry.request?.stopActivity === false), '确定性归档仍应使用 stopActivity:false')
 
       const toggleFixture = makeFixture({
@@ -1203,17 +1219,17 @@ async function run() {
       const toggleWatcher = makeWatcher(toggleFixture, { readSettings: () => settings })
       try {
         const prompted = await toggleWatcher.runRootNow('root')
-        assert(prompted.triggered === true && toggleFixture.followups.length === 1 && toggleFixture.archiveLog.length === 0, '开启模型模式后应走提示')
+        assert(prompted.triggered === true && prompted.delivery === 'steer' && toggleFixture.steers.length === 1 && toggleFixture.followups.length === 0 && toggleFixture.archiveLog.length === 0, '开启模型模式后应走 steer 提示且不归档')
         settings = { threshold: 3, modelDecides: false }
         const archived = await toggleWatcher.runRootNow('root')
         assert(archived.mode === 'deterministic' && archived.archived === 3, `热切换关闭后应恢复确定性归档：${JSON.stringify(archived)}`)
-        assert(toggleFixture.followups.length === 1 && toggleFixture.archiveLog.length === 3, '关闭后不应追加 followup，且应归档 3 个')
+        assert(toggleFixture.steers.length === 1 && toggleFixture.followups.length === 0 && toggleFixture.archiveLog.length === 3, '关闭后不应追加 steer/followup，且应归档 3 个')
 
         toggleFixture.addRows('root', [row('n1', 'toggle/new-one'), row('n2', 'toggle/new-two'), row('n3', 'toggle/new-three')])
         settings = { threshold: 3, modelDecides: true }
         const reopened = await toggleWatcher.runRootNow('root')
-        assert(reopened.triggered === true && reopened.prompted === 3 && toggleFixture.followups.length === 2, `重新开启后应提示新候选：${JSON.stringify(reopened)}`)
-        const prompt = toggleFixture.followups[1].message.content[0].text
+        assert(reopened.triggered === true && reopened.prompted === 3 && reopened.delivery === 'steer' && toggleFixture.steers.length === 2 && toggleFixture.followups.length === 0, `重新开启后应提示新候选：${JSON.stringify(reopened)}`)
+        const prompt = toggleFixture.steers[1].message.content[0].text
         for (const expected of ['new-one', 'new-two', 'new-three']) assert(prompt.includes(expected), `重新开启后的 prompt 应包含 ${expected}`)
         for (const old of ['toggle/one', 'toggle/two', 'toggle/three']) assert(!prompt.includes(old), `已归档旧候选不应出现在新 prompt：${old}`)
       } finally {
@@ -1266,25 +1282,25 @@ async function run() {
         })
       }
       await watcher.flush()
-      assert(fixture.followups.length === 0 && fixture.archiveLog.length === 0, '阈值 0 时不应提示或归档')
+      assert(fixture.steers.length === 0 && fixture.followups.length === 0 && fixture.archiveLog.length === 0, '阈值 0 时不应提示或归档')
 
       settings.threshold = 3
       const prompted = await watcher.runRootNow('root')
       assert(prompted.triggered === true && prompted.prompted === 3, `启用阈值后应提示：${JSON.stringify(prompted)}`)
-      const prompt1 = fixture.followups[0].message.content[0].text
+      const prompt1 = fixture.steers[0].message.content[0].text
       for (const id of ['s0', 's1', 's2']) assert(prompt1.includes(`summary for ${id}`), `首次 prompt 应包含 ${id} 的摘要`)
       assert(!prompt1.includes('（无摘要）'), '有摘要的候选不应显示无摘要')
 
       settings.modelDecides = false
       const archived = await watcher.runRootNow('root')
       assert(archived.archived === 3 && fixture.archiveLog.length === 3, `确定性归档 3 个：${JSON.stringify(archived)}`)
-      assert(fixture.followups.length === 1, '确定性归档不得 followup')
+      assert(fixture.steers.length === 1 && fixture.followups.length === 0, '确定性归档不得追加 steer/followup')
 
       for (const id of [...fixture.archived]) fixture.archived.delete(id)
       settings.modelDecides = true
       const again = await watcher.runRootNow('root')
-      assert(again.triggered === true && again.prompted === 3 && fixture.followups.length === 2, `归档后恢复候选应再次提示：${JSON.stringify(again)}`)
-      const prompt2 = fixture.followups[1].message.content[0].text
+      assert(again.triggered === true && again.prompted === 3 && again.delivery === 'steer' && fixture.steers.length === 2 && fixture.followups.length === 0, `归档后恢复候选应再次提示：${JSON.stringify(again)}`)
+      const prompt2 = fixture.steers[1].message.content[0].text
       assert(!prompt2.includes('summary for s'), '归档后应清理该批候选的摘要，不应再展示旧摘要')
       assert((prompt2.match(/（无摘要）/gu) ?? []).length === 3, `恢复后三个候选都应显示无摘要：${prompt2}`)
     } finally {
@@ -1292,11 +1308,11 @@ async function run() {
     }
   })
 
-  await test('A26 dispose 清空状态与定时器，之后不再 followup 或归档', async () => {
+  await test('A26 dispose 清空状态与定时器，之后不再 steer/followup 或归档', async () => {
     const fixture = makeFixture({ maxActive: 2, rows: finishedRows('x', 3) })
     const watcher = makeWatcher(fixture, { readSettings: () => ({ threshold: 3, modelDecides: true }) })
     const first = await watcher.runRootNow('root')
-    assert(first.triggered === true && fixture.followups.length === 1, 'dispose 前应正常提示')
+    assert(first.triggered === true && first.delivery === 'steer' && fixture.steers.length === 1 && fixture.followups.length === 0, 'dispose 前应正常 steer 提示且不调用 followup')
     watcher.dispose()
     watcher.dispose()
     assert(watcher.disposed === true, 'dispose 应幂等并置 disposed')
@@ -1309,7 +1325,7 @@ async function run() {
     const after = await watcher.runRootNow('root')
     await watcher.flush()
     assert(after.skipped === 'disposed', `dispose 后 runRootNow 应跳过：${JSON.stringify(after)}`)
-    assert(fixture.followups.length === 1, 'dispose 后不得再 followup')
+    assert(fixture.steers.length === 1 && fixture.followups.length === 0, 'dispose 后不得再 steer/followup')
     assert(fixture.archiveLog.length === 0 && fixture.archived.size === 0, 'dispose 后不得归档')
   })
 
@@ -1355,36 +1371,73 @@ async function run() {
     assert(warns.length === 0, `注册不应告警：${warns.join('; ')}`)
     try {
       handle.notifyConfigChanged()
-      await fixture.waitUntil(() => fixture.followups.length === 1, 1000)
+      await fixture.waitUntil(() => fixture.steers.length === 1, 1000)
       await delay(10)
-      assert(fixture.archiveLog.length === 0, '模型模式热更新后应只 followup 不归档')
-      assert(fixture.followups[0].message.content[0].text.includes('sessionId: f-0'), '首次提示应列出全部候选')
+      assert(fixture.archiveLog.length === 0 && fixture.followups.length === 0, '模型模式热更新后应只 steer 不归档、不调用 followup')
+      assert(fixture.steers[0].message.content[0].text.includes('sessionId: f-0'), '首次提示应列出全部候选')
 
       fixture.addRows('root', finishedRows('n', 3))
       handle.notifyConfigChanged()
-      await fixture.waitUntil(() => fixture.followups.length === 2, 1000)
+      await fixture.waitUntil(() => fixture.steers.length === 2, 1000)
       await delay(10)
-      const prompt2 = fixture.followups[1].message.content[0].text
+      const prompt2 = fixture.steers[1].message.content[0].text
       assert(prompt2.includes('sessionId: n-0') && !prompt2.includes('sessionId: f-0'), '新增候选热更新后应只列新候选')
 
       settings = { threshold: 3, modelDecides: false }
       handle.notifyConfigChanged()
       await fixture.waitUntil(() => fixture.archiveLog.length === 6, 1000)
       await delay(10)
-      assert(fixture.followups.length === 2, '关闭模型模式后热更新应恢复确定性归档且不再 followup')
+      assert(fixture.steers.length === 2 && fixture.followups.length === 0, '关闭模型模式后热更新应恢复确定性归档且不再 steer/followup')
 
       settings = { threshold: 3, modelDecides: true }
       fixture.addRows('root', finishedRows('m', 3))
       handle.notifyConfigChanged()
-      await fixture.waitUntil(() => fixture.followups.length === 3, 1000)
-      const prompt3 = fixture.followups[2].message.content[0].text
+      await fixture.waitUntil(() => fixture.steers.length === 3, 1000)
+      const prompt3 = fixture.steers[2].message.content[0].text
       assert(prompt3.includes('sessionId: m-0') && !prompt3.includes('sessionId: n-0'), '重新开启后应提示新一批候选')
       assert(fixture.archiveLog.length === 6, '重新开启后不得再归档')
+      assert(fixture.followups.length === 0, 'steer 可用时热更新全程不得回退 followup')
       assert(infos.some((line) => line.includes('SUBAGENT-AUTO-CLEANUP-ENGAGED')), '应记录 auto cleanup engaged')
     } finally {
       const autoEffect = effects.find((entry) => String(entry.label).includes('subagent auto cleanup'))
       if (autoEffect !== undefined) autoEffect.fn()()
       else handle?.notifyConfigChanged?.()
+    }
+  })
+
+  await test('A28 只有 followup 没有 steer 时回退 followup，失败不归档且可重试', async () => {
+    const fixture = makeFixture({ maxActive: 2, rows: finishedRows('b', 3) })
+    delete fixture.agentMap.get('root').steer
+    const watcher = makeWatcher(fixture, { readSettings: () => ({ threshold: 3, modelDecides: true }) })
+    try {
+      const result = await watcher.runRootNow('root')
+      assert(result.triggered === true && result.prompted === 3 && result.delivery === 'followup', `无 steer 时应回退 followup：${JSON.stringify(result)}`)
+      assert(fixture.steers.length === 0 && fixture.followups.length === 1 && fixture.followups[0].rootId === 'root', '回退路径应调用一次 followup 而非 steer')
+      const prompt = fixture.followups[0].message.content[0].text
+      assert(prompt.includes('sessionId: b-0') && prompt.includes('sessionId: b-2'), '回退 prompt 应列出全部候选')
+      assert(fixture.logs.some((entry) => entry.level === 'info' && entry.message.includes('prompt-queued=new:3 total:3 delivery=followup')), '回退日志应标明 delivery=followup')
+      assert(fixture.archiveLog.length === 0, '回退 followup 也不得自动归档')
+    } finally {
+      watcher.dispose()
+    }
+
+    const syncFixture = makeFixture({ maxActive: 2, rows: finishedRows('c', 3) })
+    delete syncFixture.agentMap.get('root').steer
+    syncFixture.setFollowupHandler(() => {
+      throw new Error('followup sync boom')
+    })
+    const syncWatcher = makeWatcher(syncFixture, { readSettings: () => ({ threshold: 3, modelDecides: true }) })
+    try {
+      const failed = await syncWatcher.runRootNow('root')
+      assert(failed.triggered === false && failed.skipped === 'model-decision-failed' && failed.delivery === 'followup' && syncFixture.archiveLog.length === 0, `回退 followup 同步抛错应不归档：${JSON.stringify(failed)}`)
+      assert(syncFixture.followups.length === 1 && syncFixture.steers.length === 0, '回退 followup 抛错的那次调用应被记录')
+      assert(syncFixture.logs.some((entry) => entry.level === 'warn' && entry.message.includes('model-decision-failed: followup sync boom') && entry.message.includes('delivery=followup')), '应记录 followup 同步失败告警与 delivery')
+      syncFixture.setFollowupHandler(undefined)
+      const retried = await syncWatcher.runRootNow('root')
+      assert(retried.triggered === true && retried.prompted === 3 && retried.delivery === 'followup' && syncFixture.followups.length === 2, `回退 followup 失败后应允许重试：${JSON.stringify(retried)}`)
+      assert(syncFixture.archiveLog.length === 0, '回退失败重试后仍不得归档')
+    } finally {
+      syncWatcher.dispose()
     }
   })
 
