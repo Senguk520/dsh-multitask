@@ -14,6 +14,7 @@
 - **2026-12-26 修复注册服务名 bug**：`lib/subagent-cleanup.js` 的 `registerSubagentCleanup` 原来写的是 `ctx.inject(['tools', 'subagents', 'workspaces', 'agents'], ...)` 并读取 `child.workspaces`；宿主真实 Cordis 服务名是 `workspaceRegistry`（`E:\dsh-multitask\.tmp-asar\pkgs\dsh-workspace\src\index.ts:211` 为 `super(ctx, 'workspaceRegistry')`，`:360` 为 `archivedSessionIds` getter，`:381` 为 `archiveSession`），`workspaces` 只是浏览器客户端 `dsh-api-workspace-controller` 的服务名。因此宿主侧 inject 回调永不触发，`tools.register` 从未执行，工具未注册且日志无警告。现改为注入 `workspaceRegistry`，并以 `child.workspaceRegistry` 作为工具工厂的 `workspaces` 内部参数。同时新增 C9 注册路径回归测试并镜像到 `docs/test/subagent-cleanup.mjs`（两份仅 import 路径不同）。
 - **2026-12-26 新增子代理自动清理（本地已改，待协调者提交；尚未推送）**：Multitask 设置页在「子代理停滞看门狗」与「子代理上下文压缩」之间新增「子代理自动清理」卡（`multitask.autoCleanup.threshold`，默认 **25**，`0` 关闭）。宿主 `lib/index.js` 新增第 4 个 volatile 字段 `autoCleanup` 及 `normalizeAutoCleanupSettings` / `readAutoCleanup`；`lib/subagent-cleanup.js` 在手动 `cleanup_subagents` 之外新增 `createSubagentAutoCleanup` / `registerSubagentCleanup` 的 watcher 注册与事件监听。详见 §7.5。参考依据：`E:\dsh-multitask\.tmp-asar\pkgs\dsh-subagent\lib\index.js:2015`（`subagent/start`）、`:2172`（`subagent/end`，携带 `stopReason` 与 `parentSessionId`）、`subagent-watchdog.mjs:551` 的 `ctx.effect(() => () => …)` 用法、`approval-gate.mjs:2659` 的 `ctx.on(..., { global: true })` 用法。
 - **测试结果（2026-12-26）**：`test/subagent-cleanup.mjs` 9/9（C1–C9，含 C9）；`docs/test/subagent-cleanup.mjs` 9/9；`test/repo-consistency.mjs` 53/53；`docs/test/repo-consistency.mjs` 53/53；`docs/test/dsh-0.3-compat.mjs` 9/9；`docs/test/worker-guard.mjs` 9/9；`node --check lib/subagent-cleanup.js` 通过。C9 判别力已验证：用修复前的 `lib/subagent-cleanup.js`（`git show HEAD` 临时副本）跑新测试为 8/9、C9 FAIL（`注入依赖必须包含 workspaceRegistry：tools,subagents,workspaces,agents`）。已知既有失败与本次无关、未修改被测代码：`docs/test/compaction-settings.mjs` 23/24（C7a golden 指纹不符）；`docs/test/task-key.mjs` 20 组 / 14 过 / 6 失败（T2、T2b、T5、T5b、A2、A3）。
+- **2026-12-26 新增模型判定开关与阈值下限（本地工作区已改，待协调者提交）**：`autoCleanup` 扩展为 `{ threshold, modelDecides }`（默认 25 / false）；新增有效阈值下限 `max(threshold, maxActive + 1)`（`threshold <= 0` 关闭不受影响，宿主从 `subagents.config.maxActiveSubagents.get()` 读取，失败回落 8）。设置面板新增「由模型决定清理哪些子代理」复选开关，开启前弹二次确认并明确提示**会消耗更多 token**；开启后达到有效阈值改由 root agent `followup` 唤醒模型按复用可能性决定归档/保留，带按 root 去重、新候选再提示、低于阈值重置、失败不归档可重试。测试 `subagent-auto-cleanup` 27/27（402 断言）、`repo-consistency` 57/57，其余相关测试全绿；详见 §7.6。Web profile 已备份并同步 8 个文件，SHA256 全部一致；desktop 经 Junction 自动读取仓库。
 - **协调者保留集（`DEFAULT_KEEP`）27 个名字** = 原 21 + `cleanup_subagents` + `timeline_tree` / `timeline_tasks` / `timeline_pull` / `timeline_read` / `timeline_reply`；G3 标题与失败文案都写「期望 27 个」。
 - **worker 黑名单 6 项**：`cleanup_subagents`、`subagent`、`subagent_fork`、`subagent_minimal`、`subagent_ptc`、`subagent_preset`；W1 标题已改为按 `UNUSABLE.length` 显示 6 个。PR 的 0.3 `restrict()` 分支保留，`cleanup_subagents` 在两种宿主上都进 deny。
 - **合并冲突（2026-12-25 记录）**：唯一应用冲突是 `docs/test/repo-consistency.mjs` 的 G3 保留集断言；`package.json`、`presets/multitask/worker-guard.mjs` 的冲突是本地 CRLF 整文件行尾差异造成的伪冲突，已按语义解决（分别恢复 `"skills"` 与 `cleanup_subagents` 黑名单项），并统一为 LF。
@@ -445,6 +446,57 @@ Skill 的执行规则：
 | `node docs/test/task-key.mjs`（既有） | 仍为既有失败（T2/T2b/T5/T5b/A2/A3） |
 
 **状态**：以上改动仅在工作区，尚未提交/推送，留给协调者统一提交；未触碰 profile 安装目录、DSH 原生文件、Better Sidebar 或 stash。
+
+---
+
+## 7.6 2026-12-26 模型判定开关与有效阈值下限（本地工作区，待提交）
+
+> 本节记录后续追加的两项需求；§7.5 的 18 用例/55 断言记录是历史状态，以本节为准。
+
+**宿主配置（`lib/index.js`）**
+- `MODEL_SCHEMA_REFS` 新增 `boolean: 9` 节点；`autoCleanup` schema 扩展为 `{ threshold: number, modelDecides: boolean }`，默认 `{ threshold: 25, modelDecides: false }`，根 `Config.dict` / `validate` 同步；`autoCleanup.modelDecides` 不带子级 volatile。
+- `normalizeAutoCleanupSettings(raw)` 返回 `{ threshold, modelDecides }`：阈值规则不变；`modelDecides` 仅布尔 `true` 为 `true`，字符串 `'true'`、`1`、`null`、缺失等一律 `false`。`readAutoCleanup(config)` 返回两项。
+- `apply()` 传入 `readSettings: () => readAutoCleanup(config)`；`registerSubagentCleanup` 同时兼容旧的 `readThreshold`（该路径 `modelDecides=false`）。`loader/volatile-update` 仍调用 `notifyConfigChanged()`，watcher 每次检查实时读取设置。
+
+**有效阈值与模型判定（`lib/subagent-cleanup.js`）**
+- 导出 `AUTO_CLEANUP_DEFAULT_MAX_ACTIVE = 8`、`maxActiveSubagentsOf(services)`（读取 `services.subagents?.config?.maxActiveSubagents?.get?.()` 的正安全整数，异常/非法/缺失回落 8）、`effectiveAutoCleanupThreshold(threshold, maxActive)`（`threshold <= 0` → 0；否则 `Math.max(threshold, maxActive + 1)`）。配置存值不改写；触发判断与日志使用有效阈值，发生抬升时记录一次限频 info `threshold-clamped configured=... effective=... maxActive=...`。
+- `modelDecides === true` 且达到有效阈值时不归档，而是取 `agents.get(rootId)` 并要求 `followup` 为函数；构造冻结的 `UserMessage`（`id`、`role:'user'`、`content:[{type:'text',text}]`、`source:{kind:'user'}`），用 try/catch 调用 `followup` 且不 await。无 live root agent / 非函数时记录限频 `model-decision-skipped: no live root agent`；同步抛错或 Promise 拒绝时记录 `model-decision-failed`，不归档，且不保留已询问标记以便重试。
+- prompt 为中文，含自动清理通知、有效阈值、候选总数、复用判断规则、`cleanup_subagents({ names: [...] })` 调用指引、禁止空 names 清理全部、运行中不归档、全部可能复用时允许不清理；候选列出 name/path、sessionId、mode 和摘要。`subagent/end` 的 `lastAssistantMessage` 文本经空白压缩并截断到 360 字符（`AUTO_CLEANUP_SUMMARY_MAX_CHARS`），存于最多 512 条的有界 Map，child 重新开始、归档或 `dispose` 时清理；启动前已结束的候选没有摘要。
+- 防重复：按 root 保存 `promptedByRoot` 候选 id 集合；同集合不重复 followup；出现新候选只列新增（同时给出总数与阈值）；eligible 低于有效阈值清空该 root 状态；`modelDecides` 关闭时清空并恢复确定性归档；`dispose` 清空。日志含 `mode=model-decision prompt-queued=new:<n> total:<m>`；`autoCleanupRoot` 保留旧字段并新增 `mode`、`configuredThreshold`、`maxActive`、`triggered`、`prompted`、`skipped`、`promptedIds`。
+- 关闭时维持原确定性清理（按深度从深到浅归档全部 eligible，运行中跳过），不发 followup、不构造 prompt。手动 `cleanup_subagents` 行为与输出契约未变。
+
+**客户端（`lib/client.js`）**
+- en/zh 新增 `autoCleanupModelLabel`、`autoCleanupModelHint`、`autoCleanupModelConfirmTitle`、`autoCleanupModelConfirmBody`、`autoCleanupModelConfirmOk`、`autoCleanupModelConfirmCancel`、`autoCleanupBelowParallel`，并更新 `autoCleanupThresholdHint` / `invalidAutoCleanup` 支持 `{maxActive}` / `{minThreshold}`。确认文案明确提示会额外唤醒模型并**消耗更多 token**；中文 hint 同时说明关闭时按阈值清理所有已结束未归档子代理。
+- `AutoCleanupController` 读写整块 `multitask.autoCleanup`，保留未知键；`snapshotValue` 返回 `modelDecides === true`；`commit` 支持 `{threshold}`、`{modelDecides}` 或两者，分字段记录 `thresholdFailed` / `modelDecidesFailed`，保留 saving/conflict/failed 逻辑。
+- `AutoCleanupSection` 从 `props.limitsStore` 读 `activeText` 解析 `maxActive`（回落 8），`minThreshold = maxActive + 1`；阈值行 `floor: minThreshold`、`allowZero: true`、`invalidParams: {minThreshold}`；当阈值 > 0 且 ≤ maxActive 显示 `autoCleanupBelowParallel` warn 横幅说明宿主实际按最低值执行。开关为原生 checkbox 行；未开启时点击只打开本地 `pendingConfirm` 二次确认模态框（固定遮罩、`role="dialog"`、`aria-modal="true"`，Escape/遮罩取消），只有确认才 `commitAutoCleanup({ modelDecides: true })`；已开启时取消勾选直接 `commitAutoCleanup({ modelDecides: false })`。`LimitRow` 新增可选 `allowZero` / `invalidParams`，`0` 合法且 +/- 从 0 启动/回落，其它调用行为不变。
+
+**测试（2026-12-26 实跑，全部串行）**
+
+| 检查 | 结果 |
+|---|---|
+| `node --check`（`lib/index.js`、`lib/subagent-cleanup.js`、`lib/client.js`、本地/镜像 auto 与 repo 测试） | 全部 exit 0 |
+| `node test/subagent-auto-cleanup.mjs` | **27/27 passed，402 assertions** |
+| `node docs/test/subagent-auto-cleanup.mjs` | **27/27 passed，402 assertions** |
+| `node test/subagent-cleanup.mjs` | **9/9 passed** |
+| `node docs/test/subagent-cleanup.mjs` | **9/9 passed** |
+| `node test/subagent-catalog-filter.mjs` | **9/9 passed** |
+| `node docs/test/subagent-catalog-filter.mjs` | **9/9 passed** |
+| `node test/repo-consistency.mjs` | **57/57 通过，0 失败** |
+| `node docs/test/repo-consistency.mjs` | **57/57 通过，0 失败** |
+| `node docs/test/dsh-0.3-compat.mjs` | **9/9 passed** |
+| `node docs/test/worker-guard.mjs` | **9/9 通过** |
+| `node docs/test/coordinator-prompt-contract.mjs` | **17/17，全绿** |
+
+覆盖要点：`normalizeAutoCleanupSettings` 的 `modelDecides` 清洗与 schema boolean/volatile；有效阈值（5+8→9、25+8→25、0→0、25+30→31、不可读 maxActive 回落 8、无抛错、限频抬升日志）；模型模式不归档而 followup，校验消息形状与 prompt 含阈值/候选 name/sessionId/摘要/规则；同候选不重复 followup、新候选只列新增、低于阈值重置；无 root / 非函数 / 同步抛错 / Promise 拒绝均不归档、限频警告且可重试；`modelDecides=false` 与旧 `readThreshold` 确定性回归；摘要提取/截断/归档后清理；`dispose` 幂等且不再 followup；真实 `registerSubagentCleanup` 热切换。镜像 `docs/test/repo-consistency.mjs` 已同步为 `test/` 全文（仅 `ROOT` 改为 `path.join(here, '..', '..')`）。本轮未重跑 `compaction-settings` / `task-key`，既有失败记录见上方 §当前状态。
+
+**文档**：`README.md` / `README.zh.md` 的自动清理表项与新增小节、`docs/DESIGN.md` / `docs/DESIGN_zh.md` 末尾新增「自动清理：有效阈值下限与模型判定模式」同构小节均已更新。
+
+**Web profile 安装副本同步（2026-12-26 17:55:09 +08:00）**
+- 同步前备份：`C:\Users\Senguk\.dsh\profiles\web\node_modules\.dsh-multitask.backup-model-decision-20261226-175509`（目标包完整 31 个文件；新建目录，未覆盖旧备份）。
+- 已复制 `lib/index.js`、`lib/client.js`、`lib/subagent-cleanup.js`、`README.md`、`README.zh.md`、`docs/DESIGN.md`、`docs/DESIGN_zh.md`、`package.json` 到 `C:\Users\Senguk\.dsh\profiles\web\node_modules\dsh-multitask\`；逐文件 SHA256 校验 8/8 一致，安装副本 3 个 lib 文件 `node --check` exit 0。仓库侧 SHA256：`lib/index.js` `66348C0E...`、`lib/client.js` `65B54853...`、`lib/subagent-cleanup.js` `419CC608...`。
+- 未改 Web profile 配置、Better Sidebar 或其他文件；desktop 经 Junction 读仓库。未重启/停止进程，未做任何 git 提交/推送/拉取/合并/重置/清理操作。
+
+**状态**：全部改动位于 `E:\dsh-multitask` 工作区与上述 Web profile 安装副本，待协调者提交。
 
 ---
 

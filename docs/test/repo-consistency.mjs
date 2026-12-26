@@ -44,7 +44,7 @@ const APPROVAL_GATE = path.join(ROOT, 'presets', 'multitask', 'approval-gate.mjs
 const WORKSPACE_ACL = path.join(ROOT, 'presets', 'multitask', 'workspace-acl.mjs')
 /** 跨模式派发模块 —— M9 / M10 的判据对象。 */
 const DISPATCH = path.join(ROOT, 'presets', 'multitask', 'preset-dispatch.mjs')
-const WORKSPACE_ACL_TEST = path.join(ROOT, 'docs', 'test', 'workspace-acl-rules.mjs')
+const WORKSPACE_ACL_TEST = path.join(ROOT, 'test', 'workspace-acl-rules.mjs')
 /**
  * 参与文档一致性校验的那一份 README。
  *
@@ -722,8 +722,15 @@ test('B4 ★ 四个设置字段（subagentModels / watchdog / compaction / autoC
     autoNode.meta?.default?.threshold === 25,
     `autoCleanup 节点默认 threshold 应为 25，实际 ${JSON.stringify(autoNode.meta?.default)}`,
   )
+  assert(
+    autoNode.meta?.default?.modelDecides === false,
+    `autoCleanup 节点默认 modelDecides 应为 false，实际 ${JSON.stringify(autoNode.meta?.default)}`,
+  )
   assert(autoNode.dict?.threshold !== undefined, 'autoCleanup 节点应声明 threshold 子节点')
+  assert(autoNode.dict?.modelDecides !== undefined, 'autoCleanup 节点应声明 modelDecides 子节点')
+  assert(autoNode.dict.modelDecides.type === 'boolean', 'autoCleanup.modelDecides 必须是 boolean 子节点')
   assert(autoNode.dict.threshold.meta?.volatile !== true, 'autoCleanup.threshold 子字段不得再带 volatile')
+  assert(autoNode.dict.modelDecides.meta?.volatile !== true, 'autoCleanup.modelDecides 子字段不得再带 volatile')
 })
 
 test('B4b ★ autoCleanup 配置清洗：默认 25、0 关闭、非法值回落、读取走 volatile 引用', () => {
@@ -753,17 +760,48 @@ test('B4b ★ autoCleanup 配置清洗：默认 25、0 关闭、非法值回落�
     }
     assert(actual === expected, `normalizeAutoCleanupSettings(${JSON.stringify(input)}) 应为 ${expected}，实际 ${actual}`)
   }
+  for (const [input, expected] of [
+    [undefined, false],
+    [null, false],
+    [{}, false],
+    [{ modelDecides: false }, false],
+    [{ modelDecides: true }, true],
+    [{ modelDecides: 'true' }, false],
+    [{ modelDecides: 1 }, false],
+    [{ modelDecides: null }, false],
+    [{ threshold: 9, modelDecides: true }, true],
+  ]) {
+    let actual
+    try {
+      actual = normalize(input).modelDecides
+    } catch (error) {
+      actual = `threw: ${error.message}`
+    }
+    assert(actual === expected, `normalizeAutoCleanupSettings(${JSON.stringify(input)}).modelDecides 应为 ${expected}，实际 ${actual}`)
+  }
   assert(
-    JSON.stringify(loaded.host.normalizeAutoCleanupSettings(undefined)) === JSON.stringify({ threshold: 25 }),
-    'normalizeAutoCleanupSettings 缺省结果必须是 { threshold: 25 }',
+    JSON.stringify(loaded.host.normalizeAutoCleanupSettings(undefined)) ===
+      JSON.stringify({ threshold: 25, modelDecides: false }),
+    'normalizeAutoCleanupSettings 缺省结果必须是 { threshold: 25, modelDecides: false }',
   )
-  const validated = loaded.host.Config['~standard'].validate({ autoCleanup: { threshold: 9 } })
-  assert(loaded.host.readAutoCleanup(validated.value).threshold === 9, 'readAutoCleanup 应从 volatile 引用读出 9')
-  assert(loaded.host.readAutoCleanup(undefined).threshold === 25, 'readAutoCleanup(undefined) 应回落到 25')
-  const invalid = loaded.host.Config['~standard'].validate({ autoCleanup: { threshold: 'bad' } })
+  const validated = loaded.host.Config['~standard'].validate({ autoCleanup: { threshold: 9, modelDecides: true } })
   assert(
-    invalid.value.autoCleanup.get().threshold === 25,
-    `validate 遇到非法 threshold 应清洗为 25，实际 ${JSON.stringify(invalid.value.autoCleanup.get())}`,
+    loaded.host.readAutoCleanup(validated.value).threshold === 9 &&
+      loaded.host.readAutoCleanup(validated.value).modelDecides === true,
+    'readAutoCleanup 应从 volatile 引用读出 threshold 9 与 modelDecides true',
+  )
+  assert(
+    JSON.stringify(loaded.host.readAutoCleanup(undefined)) === JSON.stringify({ threshold: 25, modelDecides: false }),
+    'readAutoCleanup(undefined) 应回落到 { threshold: 25, modelDecides: false }',
+  )
+  const invalid = loaded.host.Config['~standard'].validate({ autoCleanup: { threshold: 'bad', modelDecides: 'yes' } })
+  assert(
+    invalid.value.autoCleanup.get().threshold === 25 && invalid.value.autoCleanup.get().modelDecides === false,
+    `validate 遇到非法 threshold/modelDecides 应清洗为 25/false，实际 ${JSON.stringify(invalid.value.autoCleanup.get())}`,
+  )
+  assert(
+    /readSettings:\s*\(\)\s*=>\s*readAutoCleanup\(config\)/.test(read(HOST_HALF)),
+    'apply() 应把 readSettings: () => readAutoCleanup(config) 传给 registerSubagentCleanup',
   )
 })
 
@@ -796,6 +834,92 @@ test('B4c ★ 客户端自动清理：默认值与宿主一致，设置页节顺
   assert(
     client.includes('value.autoCleanup') && client.includes('path: ["autoCleanup"]'),
     '客户端应读写 multitask.autoCleanup 整块字段',
+  )
+})
+
+test('B4e ★ 模型判定开关与最低阈值：客户端确认弹窗/allowZero/minThreshold，宿主有效阈值 clamp 与并行上限读取', () => {
+  const client = read(CLIENT_HALF)
+  const host = read(HOST_HALF)
+  const cleanup = read(path.join(ROOT, 'lib', 'subagent-cleanup.js'))
+
+  for (const key of [
+    'autoCleanupModelLabel',
+    'autoCleanupModelHint',
+    'autoCleanupModelConfirmTitle',
+    'autoCleanupModelConfirmBody',
+    'autoCleanupModelConfirmOk',
+    'autoCleanupModelConfirmCancel',
+    'autoCleanupBelowParallel',
+    'autoCleanupThresholdHint',
+    'invalidAutoCleanup',
+  ]) {
+    assert(client.includes(`${key}:`), `lib/client.js 缺少自动清理文案键 ${key}`)
+  }
+  assert(
+    client.includes('autoCleanupModelLabel: "由模型决定清理哪些子代理"') &&
+      client.includes('autoCleanupModelLabel: "Let the model decide which Subagents to clean"'),
+    '模型判定开关的中英文 label 与需求原文不一致',
+  )
+  assert(
+    /autoCleanupModelHint:\s*"[^"]*token/s.test(client) &&
+      /autoCleanupModelConfirmBody:\s*"[^"]*token/s.test(client) &&
+      /autoCleanupModelConfirmBody:\s*"[^"]*会消耗更多 token/s.test(client),
+    '模型开关的提示与确认弹窗文案必须明确说明会消耗更多 token',
+  )
+  assert(
+    client.includes('"aria-modal": "true"') &&
+      client.includes('role: "dialog"') &&
+      client.includes('aria-labelledby') &&
+      client.includes('aria-describedby'),
+    '二次确认弹窗应有 role=dialog、aria-modal=true 与标题/正文的无障碍关联',
+  )
+  assert(
+    client.includes('setPendingConfirm(true)') &&
+      client.includes('commitAutoCleanup({ modelDecides: true })') &&
+      client.includes('commitAutoCleanup({ modelDecides: false })'),
+    '开启必须经过确认弹窗才提交 modelDecides:true，取消勾选直接提交 false',
+  )
+  assert(
+    client.includes('useStore(props.limitsStore)') &&
+      client.includes('limitsState?.activeText') &&
+      client.includes('const minThreshold = maxActive + 1;'),
+    'AutoCleanupSection 必须读取 limitsStore.activeText 并计算 minThreshold = maxActive + 1',
+  )
+  assert(
+    client.includes('floor: minThreshold') &&
+      client.includes('allowZero: true') &&
+      client.includes('invalidParams: { minThreshold }') &&
+      client.includes('const zeroAllowed = props.allowZero === true'),
+    '阈值 LimitRow 应使用动态 floor、允许 0，并让 invalid 文案带 minThreshold 参数',
+  )
+  assert(
+    client.includes('modelDecides: record.modelDecides === true') &&
+      client.includes('modelDecidesFailed') &&
+      client.includes('modelDecides: false'),
+    'AutoCleanupController 应读写 modelDecides 字段并暴露 modelDecidesFailed',
+  )
+  assert(
+    cleanup.includes('export function maxActiveSubagentsOf(') &&
+      cleanup.includes('services?.subagents?.config?.maxActiveSubagents?.get?.()') &&
+      cleanup.includes('AUTO_CLEANUP_DEFAULT_MAX_ACTIVE = 8'),
+    '宿主子代理清理模块应导出 maxActiveSubagentsOf，从 subagents.config.maxActiveSubagents.get() 读取并回落 8',
+  )
+  assert(
+    cleanup.includes('export function effectiveAutoCleanupThreshold(') &&
+      cleanup.includes('Math.max(normalized, safeLimit + 1)') &&
+      cleanup.includes('threshold-clamped'),
+    '宿主应导出 effectiveAutoCleanupThreshold 并按 maxActive+1 抬高有效阈值（0 保持关闭）',
+  )
+  assert(
+    cleanup.includes('model-decision-skipped: no live root agent') &&
+      cleanup.includes('model-decision-failed') &&
+      cleanup.includes('prompt-queued=new:') &&
+      cleanup.includes("const mode = modelDecides ? 'model-decision' : 'deterministic'"),
+    '模型判定模式应有可 grep 的跳过/失败/提示日志与 mode 标记',
+  )
+  assert(
+    /readSettings:\s*\(\)\s*=>\s*readAutoCleanup\(config\)/.test(host),
+    'lib/index.js 的 apply() 应以 readSettings 实时传递 { threshold, modelDecides }',
   )
 })
 
@@ -1003,7 +1127,7 @@ test('R7 任何文档都不把 verify.mjs 当成一个现存的脚本（那个�
   // 前提：`verify.mjs` 确实不存在。若哪天它真的被加回来（且落在合法位置），
   // 文档提到它就不再是「陈旧引用」，这条用例自然失去意义 —— 直接跳过，
   // 免得把一份正确的文档判红。
-  const exists = [path.join(ROOT, 'verify.mjs'), path.join(ROOT, 'docs', 'test', 'verify.mjs')].some((f) => fs.existsSync(f))
+  const exists = [path.join(ROOT, 'verify.mjs'), path.join(ROOT, 'test', 'verify.mjs')].some((f) => fs.existsSync(f))
   if (exists) return
 
   // ⚠️ 范围是**三份文档**（两版 README + 本机记录）：`verify.mjs` 这个词现在只可能出现在
@@ -1557,6 +1681,10 @@ test('M15 ★ 任务书要按 worker 的上下文大小切分这条规则必须�
   /**
    * 小节内必须逐字出现的判据性短语，以及各自丢了会怎样。
    * 顺序与人格里的出现顺序一致（读失败信息时好对照）。
+   *
+   * 第三项可选：该短语所属的小节标题（缺省为本条用例的 `SECTION`）。同一份逐字判据
+   * 现在也钉住了「勘察例外」与「扇出被拒时的处方」那两处 —— 它们各自在别的小节里，
+   * 此前没有任何断言引用过。
    */
   const PHRASES = [
     [
@@ -1568,6 +1696,12 @@ test('M15 ★ 任务书要按 worker 的上下文大小切分这条规则必须�
       'One independently verifiable deliverable per brief',
       '验收判据本身被改写了 —— 它是整节唯一可执行的判据（读一遍报告就能判「做到 / 没做到」），' +
         '改成空话之后协调者没有任何东西可以照着切',
+    ],
+    [
+      'reading roughly five or more unrelated files, subsystems or query targets',
+      '「两个计数任一成立就算多于一份任务书」里的**工作量**那一半没了 —— 只剩「说不说得清产物」时，' +
+        '模型照样会把一整个大活儿塞进一份 brief（产物确实说得清），然后在输出上限或压缩上死掉；' +
+        '这半句正是把「说得清产物」与「读得动」分开的那道判据',
     ],
     [
       'never by time phase',
@@ -1586,8 +1720,34 @@ test('M15 ★ 任务书要按 worker 的上下文大小切分这条规则必须�
     ],
     [
       'Every split costs a re-read',
-      '反向成本那句没了 —— 少了它，这一节会被读成「越切越细」，' +
-        '而每切一刀，新 worker 都要从零重读全部文件、重建上下文',
+      '重读的**价格**那句没了 —— 这一节现在默认鼓励切分（下面那条「either count fires 就拆」），' +
+        '所以这句话不再是把切分按住的螺丝，而是把切分要付的账写清楚：' +
+        '每切一刀，新 worker 都要从零重读全部文件、重建上下文，切分必须切在接缝上（产物 / 文件 / 节 / 查询目标），' +
+        '不能切在时间阶段上',
+    ],
+    [
+      'default to splitting whenever either count above fires',
+      '「默认拆、不是默认合」这个方向没了 —— 没有它，上面两条计数只是描述性的，' +
+        '而「合并更省」会重新变成不拆的理由，正好是这次改动要修掉的那个默认',
+    ],
+    // ── 下面两条不属于上面这一节（第三个元素指明各自所属的小节）──────────────
+    //
+    // 它们此前**零测试引用**：改写 / 删掉一句都不会让任何断言变红，而两句都在挡一个
+    // 具体的坏后果（见各自的失败信息）。判据与上面八条一样是**逐字**比对。
+    [
+      'Locate the boundary',
+      '勘察例外的收尾没了（`Locate the boundary; do not survey the contents`）—— ' +
+        '例外本身（「要切分时，允许跑一次浅 glob 或一条目录列表找接缝」）就失去边界：' +
+        '读起来变成「可以先勘察一下」，协调者会用自己的稀缺上下文把 worker 该做的勘探做掉',
+      '## Your context is a scarce resource',
+    ],
+    [
+      'successive waves',
+      '扇出被拒时的处方没了（`split the fan-out into successive waves`）—— ' +
+        '那句是本节的**修法**：先发满一批，worker 报告后补下一批；' +
+        '处方一没，只剩「被拒了」这个事实，模型会退回最后一个选项：把几份任务书合并成一份，' +
+        '而这恰恰是让单份任务书大到活不过压缩的那一步',
+      '## How far you can fan out',
     ],
   ]
 
@@ -1625,17 +1785,35 @@ test('M15 ★ 任务书要按 worker 的上下文大小切分这条规则必须�
       '必须排在「中途插手运行中的 worker」之前',
   )
 
-  // ② 小节正文逐字带着那六句判据。
+  // ② 小节正文逐字带着 `PHRASES` 里那几条判据。
   const bodyStart = headingAt + 1 + SECTION.length
   const bodyEnd = source.indexOf('\n## ', bodyStart)
   assert(bodyEnd !== -1, `\`${SECTION}\` 之后找不到任何一级小节标题 —— 这一节把后面的结构吃掉了？`)
   const body = source.slice(bodyStart, bodyEnd)
-  const missing = PHRASES.filter(([phrase]) => !body.includes(phrase))
+  // ⚠️ `PHRASES` 里后两条不属于这一节（分别在 `## Your context is a scarce resource` 与
+  // `## How far you can fan out`），所以每条短语可以用第三个元素指明它所在的小节；
+  // 缺省仍是上面的 `SECTION`。**逐字比对的口径完全一样**，只是按各自小节取正文 ——
+  // 不是把它们丢到整份文件里做宽松匹配。
+  const sectionBody = (heading) => {
+    const headingAtOne = source.indexOf(`\n${heading}\n`)
+    assert(
+      headingAtOne !== -1,
+      `composition.mjs 里找不到行首标题 \`${heading}\` —— 判据短语所属的小节被删掉或改名了？`,
+    )
+    const startOne = headingAtOne + 1 + heading.length
+    const endOne = source.indexOf('\n## ', startOne)
+    assert(endOne !== -1, `\`${heading}\` 之后找不到任何一级小节标题 —— 这一节把后面的结构吃掉了？`)
+    return source.slice(startOne, endOne)
+  }
+  const textOf = (heading) => (heading === SECTION ? body : sectionBody(heading))
+  const missing = PHRASES.filter(([phrase, , heading = SECTION]) => !textOf(heading).includes(phrase))
   assert(
     missing.length === 0,
-    `\`${SECTION}\` 里少了 ${missing.length} 处判据性短语（逐字比对）：\n        - ` +
-      missing.map(([phrase, why]) => `\`${phrase}\`：${why}`).join('\n        - ') +
-      '\n        可能是有人「精简 / 润色」了这一节，或把它改成了同义的空话 —— ' +
+    `${missing.length} 处判据性短语不在原位（逐字比对，各自所属小节如下）：\n        - ` +
+      missing
+        .map(([phrase, why, heading = SECTION]) => `${heading} 里的 \`${phrase}\`：${why}`)
+        .join('\n        - ') +
+      '\n        可能是有人「精简 / 润色」了这几节，或把它们改成了同义的空话 —— ' +
       '几种改法读起来都还是那个意思，但规则已经不可执行了',
   )
 
@@ -1926,7 +2104,7 @@ test('N1 approval-gate-rules 的用例数与本机记录写的数字一致', () 
     console.log('  SKIP  N1（本机记录 docs/remember.md 不在，说明本地专属文档未建立）')
     return
   }
-  const rules = read(path.join(ROOT, 'docs', 'test', 'approval-gate-rules.mjs'))
+  const rules = read(path.join(ROOT, 'test', 'approval-gate-rules.mjs'))
   const actual = (rules.match(/^test\('/gm) ?? []).length
   assert(actual > 0, 'approval-gate-rules.mjs 里数不到用例')
   // 只抓「N 条断言组」这个短语 —— 后面可能接「，N 通过，0 失败（必问 58 条…）」等多种收尾，
