@@ -508,6 +508,18 @@ export function apply(ctx, config) {
     if (typeof entry === 'string' && entry !== '') extraDeny.add(entry)
   }
 
+  // Team 任务工具（与 DEFAULT_KEEP 里那四个同名）。Team 在 agent 创建之后才开启时，
+  // 上游 `dsh-tool-agent-team` 会把它们加进按 agent 控制的 `AgentToolRegistry`，
+  // 而 `AgentToolRegistry.set()` 不 emit `tools/change` —— 只有根 session 上的
+  // `team/mode` 事件能提示，「重算可见面」因此必须挂在 `session/event` 上。
+  // 仍尊重 extraDeny（明确要剔除的名字不预置）。
+  const TEAM_TASK_TOOLS = [
+    'team_task_create',
+    'team_task_list',
+    'team_task_get',
+    'team_task_update',
+  ].filter((name) => keep.has(name) && !extraDeny.has(name))
+
   const warn = warnOnceFactory(ctx)
 
   /** 每个协调者的在线限制：agent -> { deny, dispose }。 */
@@ -951,6 +963,59 @@ export function apply(ctx, config) {
   // recompose 之后也会 emit），所以走全量核对分支。
   ctx.on('tools/change', () => {
     pass(() => resync(undefined))
+  })
+
+  // ── Team 中途开启：`team/mode` 不伴随 tools/change，必须自己刷新 ──
+  //
+  // 上游 `dsh-tool-agent-team` 用 `AgentToolRegistry.set(agent, ...)` 按 agent 增删
+  // `team_task_*`，该方法只改内部集合、**不** emit `tools/change`；同时它在
+  // `session/event` 上监听 `team/mode`（`{ global: true }`）后自己 syncAll。本守卫的
+  // 名字过滤是 `restrict({ allow })`：allow 是在**当时可见面**上算的，一旦装好，
+  // `tools.getAll(agent)` 就只返回 allow 里的名字 —— 所以 `team/mode` 之后再怎么
+  // 「重算」都读不到那四个刚刚放进来的工具，除非先把本守卫自己的限制摘掉。
+  //
+  // 普通 `ctx.on('session/event')` 即可：监听者的 ctx 带的是本 preset generation 的
+  // scope key，而每个 agent 的 scope parent 就是这个 key（dsh-agent-preset-registry
+  // 的 bind/join），按 scope 过滤，本 generation 内各 agent 的会话事件会送上来；
+  // 别的 generation 的事件被过滤掉，不会在这里误伤。
+  //
+  // 顺序：宿主插件先注册（tool-agent-team 的 listener 排在前面），同一 emit 内先
+  // syncAll 再进这里 → 立刻 release + sync 就能读到四工具。若工具插件晚于本 preset
+  // 加载（顺序反转），立即刷新会读到旧面：此时在微任务里补一次（所有同步 listener
+  // 都已跑完，而上游 tool-agent-team 的 syncAll 是同步的）。补过一次仍缺名字
+  // （例如提供方本身异步更新）就不再追，等下一次 team/mode 或 allow 变化的窗口。
+  const teamRetry = new WeakSet()
+
+  /** 该 agent 现行 allow 里是否缺某个 Team 任务工具（只看「已装上限制」的）。 */
+  const teamToolsMissing = (agent) => {
+    const installed = live.get(agent)
+    if (installed === undefined) return false
+    return TEAM_TASK_TOOLS.some((name) => !installed.deny.has(name))
+  }
+
+  /** 摘掉本守卫自己的限制后重算：不摘就读不到提供方刚放出来的继承面工具。 */
+  const refreshTeam = (agent) => {
+    if (agent === undefined || agent === null) return
+    if (live.has(agent)) release(agent)
+    sync(agent)
+  }
+
+  ctx.on('session/event', (session, event) => {
+    if (event?.type !== 'team/mode') return
+    const id = typeof session === 'string' ? session : session?.id
+    if (typeof id !== 'string' || id === '') return
+    pass(() => {
+      const agent = tracked.get(id) ?? agentById(ctx, id)
+      if (agent === undefined) return
+      refreshTeam(agent)
+      if (event.data?.enabled === true && TEAM_TASK_TOOLS.length > 0 && teamToolsMissing(agent) && !teamRetry.has(agent)) {
+        teamRetry.add(agent)
+        queueMicrotask(() => {
+          teamRetry.delete(agent)
+          pass(() => refreshTeam(agent))
+        })
+      }
+    })
   })
 
   // ── 释放：agent 离开时必须卸掉限制 ──

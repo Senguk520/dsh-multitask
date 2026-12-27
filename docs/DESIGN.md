@@ -213,18 +213,23 @@ compacts" state, suspect your model route before the yield: is the request actua
 **Kept**
 
 - Read-only checks: `read` `grep` `glob` `file_info`
-- Delegation: `subagent` `subagent_ptc` `subagent_minimal` `subagent_fork`
-- Subagent control: `send_message` `interrupt_agent` `list_agents`
+- Delegation: `subagent` `subagent_fork`
+- Subagent control: `send_message` `interrupt_agent` `list_agents` `cleanup_subagents`
 - Result retrieval: `job_list` `job_output` `job_kill`
-- Orchestration: `workflow`
+- Orchestration: `workflow` (only on DSH hosts that still ship it; removed in 0.3.0-rc.3+)
 - Task process and Timeline (only when the host enables the native Timeline plugin): `timeline_tree` `timeline_tasks` `timeline_pull` `timeline_read` `timeline_reply`
+- Team task board (exposed by the host provider only when DSH Team is enabled for that root session): `team_task_create` `team_task_list` `team_task_get` `team_task_update`
 - Interaction and self-management: `ask_user_question` `todo_write` `create_goal` `get_goal` `update_goal` `exit_plan_mode` `present` `skill`
 
 **Removed** (everything that writes, executes, searches or manages)
 
-`write` `edit` `pwsh` `bash` · `web_search` `web_fetch` `read_image` · `ssh_*` · task board read and write · `plugin_manager` · `cordis_inspect_*` · `load_workspace_dependencies` · `task_board_*`
+`write` `edit` `pwsh` `bash` · `web_search` `web_fetch` `read_image` · `ssh_*` · legacy task board read and write · `plugin_manager` · `cordis_inspect_*` · `load_workspace_dependencies` · `task_board_*`
 
 > The keep set is an **allowlist**, and `deny = visible set − keep set` is computed dynamically every time. So any tool the host adds later is **withheld from the coordinator by default**, with no change needed in this package. To enable one, add a line to `keep`.
+
+> The list above is exactly the 31 names in `DEFAULT_KEEP`, matching the set asserted by G3. Composition additionally appends `subagent_preset` (always) and `subagent_ptc` `subagent_minimal` (when multi-mode is enabled) through `config.keep`, so at most 34 names are actually kept in the repository's default composition.
+
+The four Team task tools are made visible by the host Team provider (`dsh-tool-agent-team`) according to the Agent's Team mode: while Team is off they are absent from the visible set, and once it is on the root coordinator and Team members share the same task-board schema. The guard does not inspect the Team switch itself; it merely excludes the four names it already keeps from the withheld set. When Team is turned on or off mid-session, the host emits `team/mode` on the root session's `session/event`; the guard releases the old restriction, recomputes the allow list via `sync`, and schedules a one-shot microtask retry as a fallback for a tool provider that loads slightly later — so the next model step already sees or loses those tools without waiting for another tool call.
 
 The coordinator owns the native Timeline task tree: it starts a tree and splits tasks before delegating, workers report tree/task IDs and results to the coordinator only at milestones, blockers, and completion, and the coordinator updates task status, completion, notes, and details in the new turn that delivers a report. It checks the tree with `timeline_pull` before the final answer. Workers receive no `timeline_*` tools; Timeline's own delegation mask enforces that. Timeline is optional: when it is not enabled the five names never enter the visible set, and the coordinator keeps working as before.
 
@@ -934,6 +939,8 @@ A subagent can still do the work:
 | "Dispatch a subagent to read package.json and report the file name and size" | ✅ the read-only path is always available (`read` / `file_info`) |
 
 If the second group fails (the subagent cannot run commands either), the shock absorber is **installed in the wrong place** — see "Design points".
+
+The Team task board can be checked directly in a session: while Team is off, `team_task_create` / `team_task_list` / `team_task_get` / `team_task_update` are absent from the coordinator's visible tool surface; when the host turns Team on mid-session, the next model step already sees and can use those four tools (no need to wait for another tool call); when Team is turned off again, they disappear from the visible surface on the next model step. Not exposing them while Team is off is the host Team provider's responsibility; the guard only leaves the four retained names alone and recomputes when `team/mode` changes.
 
 > ⚠️ **First rule out one failure that has nothing to do with this package**: a subagent's shell may be refused wholesale at **the very start of the session** by a single permission write, and the symptom is that any command (even `Get-Location`) comes back `Error: SetNamedSecurityInfoW failed (Win32 5): grantWrite(<path>)`. That is a workspace ACL problem (see the `WRITE_OWNER` section under "Known boundaries"), not the shock absorber and not the command itself. **Read-only tools are unaffected**, so the last item in that group should still succeed.
 

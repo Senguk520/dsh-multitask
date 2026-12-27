@@ -286,22 +286,27 @@ verdict 决定的是「overlay 要不要改写 dsh 的行」，不是「bili 压
 **保留**
 
 - 只读核对：`read` `grep` `glob` `file_info`
-- 委派：`subagent` `subagent_ptc` `subagent_minimal` `subagent_fork`
-- 子代理控制：`send_message` `interrupt_agent` `list_agents`
+- 委派：`subagent` `subagent_fork`
+- 子代理控制：`send_message` `interrupt_agent` `list_agents` `cleanup_subagents`
 - 结果回收：`job_list` `job_output` `job_kill`
-- 编排：`workflow`
+- 编排：`workflow`（仅宿主仍携带该工具的旧版 DSH；0.3.0-rc.3+ 已移除）
 - 任务过程与时间线（仅当宿主启用原生 Timeline 插件时可见）：`timeline_tree` `timeline_tasks` `timeline_pull` `timeline_read` `timeline_reply`
+- Team 任务板（仅当 DSH Team 为该根会话启用时由宿主提供方暴露）：`team_task_create` `team_task_list` `team_task_get` `team_task_update`
 - 交互与自我管理：`ask_user_question` `todo_write` `create_goal` `get_goal` `update_goal` `exit_plan_mode` `present` `skill`
 
 **摘除**（一切写入/执行/检索/管理类）
 
 `write` `edit` `pwsh` `bash` · `web_search` `web_fetch` `read_image` ·
-`ssh_*` · 任务板读写 · `plugin_manager` · `cordis_inspect_*` ·
+`ssh_*` · 旧版任务板读写 · `plugin_manager` · `cordis_inspect_*` ·
 `load_workspace_dependencies` · `task_board_*`
 
 > 保留集是**白名单**，且 `deny = 当前可见集 − 保留集` 是每次动态算出来的。
 > 所以宿主以后新增任何工具，**默认对协调者关闭**，不需要改这个包。
 > 要开哪个，往 `keep` 里加一行即可。
+
+> 上列是 `DEFAULT_KEEP` 的 31 个名字，与 G3 断言的集合一致。composition 还会通过 `config.keep` 追加 `subagent_preset`（始终）与 `subagent_ptc` `subagent_minimal`（多模式开启时），所以仓库默认组合下实际最多保留 34 项。
+
+Team 的四个任务工具由宿主 Team 提供方（`dsh-tool-agent-team`）按 Agent 的团队模式决定是否可见：Team 未启用时它们不在可见集里，启用后根协调者与成员共用同一套任务板 schema。守卫不自行判断 Team 开关，只是把已保留的四个名字从摘除面排除。Team 在会话中途开启或关闭时，宿主通过根会话的 `session/event` 发出 `team/mode`；守卫收到后释放旧 restriction 再 `sync` 重算 allow，并做一次微任务重试兜底（应对工具提供方稍后才装载的时序），因此下一模型步骤就能看到或移除这些工具，无须等到下一次工具调用。
 
 协调者是原生 Timeline 任务树的所有者：派单前建树、拆任务，worker 在里程碑、阻塞和完成时只向协调者报告 tree/task ID 与结果，协调者在回报到达的新回合里更新任务状态、完成度、备注与详情，最终回答前用 `timeline_pull` 核对。worker 不获得任何 `timeline_*` 工具；这由 Timeline 自身的 delegation 屏蔽保证。Timeline 是可选插件，未启用时这五个名字不会出现在可见集中，协调者按原方式工作。
 
@@ -1338,6 +1343,8 @@ for (let cursor = key; cursor !== void 0; cursor = scopeParents.get(cursor)) if 
 | 「派个子代理读一下 package.json 并报出文件名与大小」 | ✅ 只读路径始终可用（`read` / `file_info`） |
 
 若第二组失败（子代理也不能跑命令），说明减震器**装错了位置** —— 见「设计要点」。
+
+Team 任务板可以直接在会话里核对：未启用 Team 时，`team_task_create` / `team_task_list` / `team_task_get` / `team_task_update` 不在协调者的可见工具面里；在会话中途由宿主开启 Team 后，下一模型步骤就能看到并使用这四个工具（无须等下一次工具调用）；中途关闭后，下一模型步骤它们即从可见面消失。Team 未启用时不暴露它们是宿主 Team 提供方的职责；守卫只负责不把已保留的四个名字摘掉，并在 `team/mode` 变化时重算。
 
 > ⚠️ **先排除一种与本包无关的失败**：子代理的 shell 可能在**会话一开始**就被一处权限写入
 > 整体拒掉，症状是任意命令（连 `Get-Location` 都算）都回

@@ -68,14 +68,17 @@
 协调者保留的工具（白名单）：
 
 - **只读核对** —— `read` `grep` `glob` `file_info`
-- **委派** —— `subagent` `subagent_fork` `subagent_ptc` `subagent_minimal`
-- **子代理控制** —— `send_message` `interrupt_agent` `list_agents`
+- **委派** —— `subagent` `subagent_fork` `subagent_preset` `subagent_ptc` `subagent_minimal`
+- **子代理控制** —— `send_message` `interrupt_agent` `list_agents` `cleanup_subagents`
 - **结果回收** —— `job_list` `job_output` `job_kill`
-- **编排** —— `workflow`
+- **编排** —— `workflow`（仅宿主仍携带该工具的旧版 DSH；0.3.0-rc.3+ 已移除）
 - **任务过程与时间线（仅当 DSH 已启用原生 Timeline 插件时出现）** —— `timeline_tree` `timeline_tasks` `timeline_pull` `timeline_read` `timeline_reply`
+- **Team 任务板（仅当 DSH Team 为本会话启用时出现）** —— `team_task_create` `team_task_list` `team_task_get` `team_task_update`
 - **交互与自我管理** —— `ask_user_question` `todo_write` `create_goal` `get_goal` `update_goal` `exit_plan_mode` `present` `skill`
 
-不在上表里的工具默认对它关闭，例如 `write` `edit` `pwsh` `web_search` `web_fetch` `read_image`、`ssh_*`、`task_board_*`、`plugin_manager`。判据是**补集**：摘除面 = 当前可见集 − 保留集，所以宿主以后新增任何工具，默认也对协调者关闭，本插件不需要跟着改。
+不在上表里的工具默认对它关闭，例如 `write` `edit` `pwsh` `web_search` `web_fetch` `read_image`、`ssh_*`、旧版 `task_board_*`、`plugin_manager`。判据是**补集**：摘除面 = 当前可见集 − 保留集，所以宿主以后新增任何工具，默认也对协调者关闭，本插件不需要跟着改。
+
+保留名单由 `DEFAULT_KEEP` 的 31 个名字，加上 composition 通过 `config.keep` 追加的 `subagent_preset`（始终）与 `subagent_ptc` `subagent_minimal`（多模式开启时）组成，仓库默认组合下实际最多 34 项。四个 Team 任务工具在 Team 未启用时不会出现在可见集里，由宿主 Team 提供方（`dsh-tool-agent-team`）按本会话的团队模式决定是否暴露；守卫只是不再把它们摘掉，启用后根协调者与成员共用同一套任务板。Team 在会话中途开启或关闭时，守卫监听 `session/event` 的 `team/mode`，释放旧限制后重算 allow（含一次微任务重试兜底），下一模型步骤即可看到或移除这些工具，不用等到下一次工具调用。
 
 只读核对能力是刻意留给协调者的：它要能**独立验证**子代理的结论，而不是盲信回报。
 

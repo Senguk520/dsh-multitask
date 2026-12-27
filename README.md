@@ -68,14 +68,17 @@ At a glance:
 What the coordinator keeps (a whitelist):
 
 - **Read-only checks** — `read` `grep` `glob` `file_info`
-- **Delegation** — `subagent` `subagent_fork` `subagent_ptc` `subagent_minimal`
-- **Subagent control** — `send_message` `interrupt_agent` `list_agents`
+- **Delegation** — `subagent` `subagent_fork` `subagent_preset` `subagent_ptc` `subagent_minimal`
+- **Subagent control** — `send_message` `interrupt_agent` `list_agents` `cleanup_subagents`
 - **Result retrieval** — `job_list` `job_output` `job_kill`
-- **Orchestration** — `workflow`
+- **Orchestration** — `workflow` (only on DSH hosts that still ship it; removed in 0.3.0-rc.3+)
 - **Task process and Timeline (only when the native DSH Timeline plugin is enabled)** — `timeline_tree` `timeline_tasks` `timeline_pull` `timeline_read` `timeline_reply`
+- **Team task board (only when DSH Team is enabled for this session)** — `team_task_create` `team_task_list` `team_task_get` `team_task_update`
 - **Interaction and self-management** — `ask_user_question` `todo_write` `create_goal` `get_goal` `update_goal` `exit_plan_mode` `present` `skill`
 
-Anything not on that list is withheld by default — `write`, `edit`, `pwsh`, `web_search`, `web_fetch`, `read_image`, `ssh_*`, `task_board_*`, `plugin_manager`, and so on. The rule is a **complement**: withheld = currently visible − kept. Any tool the host adds later is therefore also withheld from the coordinator by default, with no change needed in this plugin.
+Anything not on that list is withheld by default — `write`, `edit`, `pwsh`, `web_search`, `web_fetch`, `read_image`, `ssh_*`, the legacy `task_board_*`, `plugin_manager`, and so on. The rule is a **complement**: withheld = currently visible − kept. Any tool the host adds later is therefore also withheld from the coordinator by default, with no change needed in this plugin.
+
+The keep set is the 31 names in `DEFAULT_KEEP`, plus what composition appends through `config.keep`: `subagent_preset` always, and `subagent_ptc` `subagent_minimal` when multi-mode is enabled — at most 34 names in the repository's default composition. The four Team task tools do not appear in the visible set while Team is off; the host Team provider (`dsh-tool-agent-team`) decides whether to expose them based on Team mode for that root session, and the guard simply leaves them alone. Once Team is on, the root coordinator and Team members share the same task-board schema. When Team is toggled mid-session, the guard listens for `team/mode` on `session/event`, releases the old restriction and recomputes the allow list (with a one-shot microtask retry as fallback), so the next model step already sees or loses those tools without waiting for another tool call.
 
 The read-only tools are kept on purpose: the coordinator is meant to **verify** a Subagent's claims independently instead of trusting them blindly.
 
