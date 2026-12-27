@@ -882,8 +882,9 @@ test('B4e ★ 自动清理总开关/折叠、阈值 auto 跟随、模型通知�
   const cleanup = read(path.join(ROOT, 'lib', 'subagent-cleanup.js'))
 
   for (const key of [
+    'autoCleanupNote',
     'autoCleanupEnabledLabel',
-    'autoCleanupDisabledNote',
+    'autoCleanupEnabledDesc',
     'autoCleanupThresholdHint',
     'autoCleanupThresholdAutoHint',
     'autoCleanupBelowParallel',
@@ -903,9 +904,18 @@ test('B4e ★ 自动清理总开关/折叠、阈值 auto 跟随、模型通知�
     '总开关中英文 label 与需求不一致',
   )
   assert(
-    client.includes('autoCleanupDisabledNote: "自动清理已关闭；手动 cleanup_subagents 仍可用。"') &&
-      client.includes('autoCleanupDisabledNote: "Automatic cleanup is off; manual cleanup_subagents is still available."'),
-    'enabled=false 必须显示简洁关闭状态并说明手动工具仍可用',
+    client.includes('autoCleanupEnabledDesc: "选「是」：达到阈值自动清理已结束子代理。选「否」：关闭自动清理，手动清理仍可用。"') &&
+      client.includes('autoCleanupEnabledDesc: "Yes: automatically clean up finished Subagents at the threshold. No: turn off automatic cleanup; manual cleanup remains available."'),
+    '启用行应说明是/否含义，关闭时说明手动 cleanup_subagents 仍可用',
+  )
+  assert(
+    /autoCleanupNote:\s*"[^"]*默认开启[^"]*达到阈值[^"]*归档[^"]*可逆[^"]*"/.test(client) &&
+      /autoCleanupNote:\s*"[^"]*On by default[^"]*threshold[^"]*archived automatically[^"]*reversible[^"]*"/.test(client),
+    '卡片标题下说明应精简为一句默认开启/达阈值自动归档（可逆）',
+  )
+  assert(
+    !client.includes('autoCleanupDisabledNote') && !client.includes('mt-autoCleanupCheck') && !client.includes('mt-check'),
+    '分段控件行不应保留旧 checkbox 文案/样式，不再显示蓝色关闭横幅',
   )
   assert(
     client.includes('autoCleanupModelLabel: "由模型决定清理哪些子代理"') &&
@@ -913,9 +923,11 @@ test('B4e ★ 自动清理总开关/折叠、阈值 auto 跟随、模型通知�
     '模型判定开关的中英文 label 与需求原文不一致',
   )
   assert(
-    /autoCleanupModelHint:\s*"[^"]*可折叠[^"]*token[^"]*"/.test(client) &&
-      /autoCleanupModelHint:\s*"[^"]*collapsible[^"]*tokens[^"]*"/.test(client),
-    '模型判定提示应精简为“可折叠上下文通知 + 消耗更多 token”',
+    /autoCleanupModelHint:\s*"[^"]*模型判断[^"]*token[^"]*"/.test(client) &&
+      /autoCleanupModelHint:\s*"[^"]*model decides[^"]*tokens[^"]*"/.test(client) &&
+      !/autoCleanupModelHint:\s*"[^"]*可折叠[^"]*"/.test(client) &&
+      !/autoCleanupModelHint:\s*"[^"]*collapsible[^"]*"/.test(client),
+    '卡片内模型判定提示应精简为一句（模型判断 + 消耗更多 token），详细通知机制只留在确认弹窗',
   )
   assert(
     /autoCleanupModelConfirmBody:\s*"[^"]*子代理结果[^"]*可折叠[^"]*token[^"]*"/s.test(client) &&
@@ -944,12 +956,48 @@ test('B4e ★ 自动清理总开关/折叠、阈值 auto 跟随、模型通知�
       client.includes('commitAutoCleanup({ modelDecides: false })'),
     '开启必须经过确认弹窗才提交 modelDecides:true，取消勾选直接提交 false',
   )
+  const autoSectionStart = client.indexOf('function AutoCleanupSection(props)')
+  const autoSectionEnd = client.indexOf('function CompactionSection', autoSectionStart)
+  const autoUi = client.slice(autoSectionStart, autoSectionEnd)
   assert(
-    client.includes('const nextEnabled = event.target.checked === true') &&
-      client.includes('props.commitAutoCleanup({ enabled: nextEnabled })') &&
-      client.includes('if (enabled) {') &&
-      client.includes('note: enabled ? t("autoCleanupNote") : undefined'),
-    '总开关应直接提交 enabled；enabled=false 时应隐藏阈值行、模型开关与详细说明',
+    autoSectionStart >= 0 && autoSectionEnd > autoSectionStart,
+    '应能定位 AutoCleanupSection 源码块以校验设置面板实现',
+  )
+  assert(
+    autoUi.includes('row(') &&
+      autoUi.includes('segmented(') &&
+      autoUi.includes('enabled ? "yes" : "no"') &&
+      autoUi.includes('state.modelDecides === true ? "yes" : "no"') &&
+      autoUi.includes('{ value: "yes", label: t("optSame") }') &&
+      autoUi.includes('{ value: "no", label: t("optPerType") }'),
+    '启用与模型判定两行应改为 row + 是/否 segmented 分段控件（optSame/optPerType）',
+  )
+  assert(
+    !autoUi.includes('type: "checkbox"') &&
+      !autoUi.includes('mt-check') &&
+      !autoUi.includes('mt-autoCleanupCheck') &&
+      !autoUi.includes('<input'),
+    'AutoCleanupSection 不应再使用 checkbox/mt-check 控件或样式',
+  )
+  assert(
+    (autoUi.match(/"mt-rowInline"/g) || []).length >= 2 &&
+      client.includes('".mt-rowInline{flex-wrap:nowrap}"') &&
+      client.includes('".mt-rowInline .mt-rowText{flex:1 1 0;min-width:180px}"') &&
+      client.includes('".mt-rowInline .mt-rowControl{flex:0 0 auto;margin-left:auto}"') &&
+      client.includes('.mt-rowInline{flex-wrap:wrap}') &&
+      client.includes('flex:0 0 auto;white-space:nowrap}') &&
+      client.includes('white-space:nowrap;flex:0 0 auto'),
+    '自动清理两行应使用 mt-rowInline：左侧文本可收缩换行、右侧分段控件不收缩保持同一行，仅移动断点换行；seg 与按钮禁止文字换行',
+  )
+  assert(
+    autoUi.includes('const nextEnabled = value === "yes"') &&
+      autoUi.includes('props.commitAutoCleanup({ enabled: nextEnabled })') &&
+      autoUi.includes('if (enabled) {') &&
+      autoUi.includes('note: enabled ? t("autoCleanupNote") : undefined') &&
+      autoUi.includes('"dsh-mt-auto-cleanup-model-hint"') &&
+      client.includes('"aria-describedby": describedBy') &&
+      !autoUi.includes('autoCleanupDisabledNote'),
+    '分段控件应直接提交 enabled；enabled=false 时折叠阈值/模型行；保留模型说明 aria-describedby 且无关闭横幅',
   )
   assert(
     client.includes('useStore(props.limitsStore)') &&

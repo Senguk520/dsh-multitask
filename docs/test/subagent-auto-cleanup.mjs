@@ -5,6 +5,7 @@
  *
  * Pure in-memory fakes: no DSH boot, no disk writes, no spawn.
  */
+import { readFileSync } from 'node:fs'
 import {
   AUTO_CLEANUP_DEFAULT_THRESHOLD,
   AUTO_CLEANUP_FIELD_NAME,
@@ -1476,6 +1477,82 @@ async function run() {
       syncWatcher.dispose()
     }
   })
+
+await test('A29 设置面板自动清理行使用是/否分段控件，移除 checkbox 并保留折叠与确认弹窗', () => {
+  const client = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
+  const start = client.indexOf('function AutoCleanupSection(props)')
+  const end = client.indexOf('function CompactionSection', start)
+  assert(start >= 0 && end > start, '应能定位 AutoCleanupSection 源码块')
+  const section = client.slice(start, end)
+  assert(section.includes('row(') && section.includes('segmented('), '两行开关应使用 row + segmented 渲染')
+  assert(
+    (section.match(/"mt-rowInline"/g) || []).length >= 2 &&
+      client.includes('".mt-rowInline{flex-wrap:nowrap}"') &&
+      client.includes('".mt-rowInline .mt-rowText{flex:1 1 0;min-width:180px}"') &&
+      client.includes('".mt-rowInline .mt-rowControl{flex:0 0 auto;margin-left:auto}"') &&
+      client.includes('.mt-rowInline{flex-wrap:wrap}') &&
+      client.includes('flex:0 0 auto;white-space:nowrap}') &&
+      client.includes('white-space:nowrap;flex:0 0 auto'),
+    '两行应使用 mt-rowInline 保持右侧同一行，seg/按钮与控件不收缩并禁止换行，仅移动断点换行',
+  )
+  assert(
+    section.includes('enabled ? "yes" : "no"') && section.includes('state.modelDecides === true ? "yes" : "no"'),
+    '启用与模型判定分段控件的值应为 yes/no',
+  )
+  assert(
+    section.includes('{ value: "yes", label: t("optSame") }') &&
+      section.includes('{ value: "no", label: t("optPerType") }'),
+    '分段选项必须复用 optSame / optPerType（是 / 否）文案',
+  )
+  assert(
+    !section.includes('type: "checkbox"') &&
+      !section.includes('mt-check') &&
+      !section.includes('mt-autoCleanupCheck') &&
+      !section.includes('<input'),
+    'AutoCleanupSection 不应再渲染 checkbox 或引用 mt-check 样式',
+  )
+  assert(
+    section.includes('const nextEnabled = value === "yes"') &&
+      section.includes('props.commitAutoCleanup({ enabled: nextEnabled })') &&
+      section.includes('setPendingConfirm(false)') &&
+      section.includes('if (enabled) {'),
+    '启用分段直接提交 enabled；关闭时折叠阈值/模型行并清除待确认状态',
+  )
+  assert(
+    section.includes('setPendingConfirm(true)') &&
+      section.includes('commitAutoCleanup({ modelDecides: true })') &&
+      section.includes('commitAutoCleanup({ modelDecides: false })') &&
+      section.includes('role: "dialog"') &&
+      section.includes('"aria-modal": "true"') &&
+      section.includes('"aria-describedby": "dsh-mt-auto-cleanup-confirm-body"') &&
+      section.includes('"dsh-mt-auto-cleanup-model-hint"'),
+    '模型分段选是必须先打开确认弹窗，选否直接提交；保留弹窗与描述关联 aria',
+  )
+  assert(
+    client.includes('autoCleanupEnabledDesc: "选「是」：达到阈值自动清理已结束子代理。选「否」：关闭自动清理，手动清理仍可用。"') &&
+      client.includes('autoCleanupEnabledDesc: "Yes: automatically clean up finished Subagents at the threshold. No: turn off automatic cleanup; manual cleanup remains available."') &&
+      !client.includes('autoCleanupDisabledNote'),
+    '启用行中英 desc 应简洁说明是/否含义，旧关闭横幅文案应移除',
+  )
+  assert(
+    /autoCleanupNote:\s*"[^"]*默认开启[^"]*达到阈值[^"]*归档[^"]*可逆[^"]*"/.test(client) &&
+      /autoCleanupNote:\s*"[^"]*On by default[^"]*threshold[^"]*archived automatically[^"]*reversible[^"]*"/.test(client),
+    '卡片说明应精简为默认开启/达阈值自动归档（可逆）',
+  )
+  assert(
+    /autoCleanupModelHint:\s*"[^"]*模型判断[^"]*token[^"]*"/.test(client) &&
+      /autoCleanupModelHint:\s*"[^"]*model decides[^"]*tokens[^"]*"/.test(client),
+    '模型判定行内提示应精简为一句并说明消耗更多 token',
+  )
+  assert(
+    client.includes('function row(label, desc, control, key, descBad, descId, className)') &&
+      client.includes('id: descId') &&
+      client.includes('className === undefined ? "mt-row" : "mt-row " + className') &&
+      client.includes('function segmented(value, options, onChange, key, disabled, describedBy)') &&
+      client.includes('"aria-describedby": describedBy'),
+    'row 与 segmented 应提供可选 descId / className / describedBy 支持，保持既有调用兼容',
+  )
+})
 
 // __END_TESTS__
 

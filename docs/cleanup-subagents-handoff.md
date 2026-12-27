@@ -17,6 +17,7 @@
 - **2026-12-26 新增子代理自动清理（本地已改，待协调者提交；尚未推送）**：Multitask 设置页在「子代理停滞看门狗」与「子代理上下文压缩」之间新增「子代理自动清理」卡（`multitask.autoCleanup.threshold`，默认 **25**，`0` 关闭）。宿主 `lib/index.js` 新增第 4 个 volatile 字段 `autoCleanup` 及 `normalizeAutoCleanupSettings` / `readAutoCleanup`；`lib/subagent-cleanup.js` 在手动 `cleanup_subagents` 之外新增 `createSubagentAutoCleanup` / `registerSubagentCleanup` 的 watcher 注册与事件监听。详见 §7.5。参考依据：`E:\dsh-multitask\.tmp-asar\pkgs\dsh-subagent\lib\index.js:2015`（`subagent/start`）、`:2172`（`subagent/end`，携带 `stopReason` 与 `parentSessionId`）、`subagent-watchdog.mjs:551` 的 `ctx.effect(() => () => …)` 用法、`approval-gate.mjs:2659` 的 `ctx.on(..., { global: true })` 用法。
 - **测试结果（2026-12-26）**：`test/subagent-cleanup.mjs` 9/9（C1–C9，含 C9）；`docs/test/subagent-cleanup.mjs` 9/9；`test/repo-consistency.mjs` 53/53；`docs/test/repo-consistency.mjs` 53/53；`docs/test/dsh-0.3-compat.mjs` 9/9；`docs/test/worker-guard.mjs` 9/9；`node --check lib/subagent-cleanup.js` 通过。C9 判别力已验证：用修复前的 `lib/subagent-cleanup.js`（`git show HEAD` 临时副本）跑新测试为 8/9、C9 FAIL（`注入依赖必须包含 workspaceRegistry：tools,subagents,workspaces,agents`）。已知既有失败与本次无关、未修改被测代码：`docs/test/compaction-settings.mjs` 23/24（C7a golden 指纹不符）；`docs/test/task-key.mjs` 20 组 / 14 过 / 6 失败（T2、T2b、T5、T5b、A2、A3）。
 - **2026-12-27 自动清理设置改造（本地工作区已改，待协调者提交）**：`autoCleanup` 现为 `{ enabled, threshold, modelDecides }`，默认 `{ enabled: true, threshold: 0, modelDecides: false }`。`enabled: false` 是唯一的关闭开关（手动 `cleanup_subagents` 保持可用）；`threshold: 0` 表示 auto = 并行上限 + 1（默认 8 → 9），有效阈值 `enabled === false ? 0 : Math.max(threshold > 0 ? threshold : maxActive + 1, maxActive + 1)`；旧保存的自定义阈值与 `modelDecides` 原样保留，缺 `enabled` 视为 true。设置面板新增总开关（关闭时折叠阈值、模型开关与详细说明）、阈值 auto 显示当前最低有效值并可清空/填 0 恢复跟随、精简卡片文案、模型开关确认弹窗说明通知卡机制与额外 token。模型判定**不再调用独立 LLM、不读取/复制对话上下文**：达到阈值时构造冻结的 `subagent-settled` / `form:'notice'` 通知消息注入主对话（`idle` → `followup`，非 idle → 优先 `steer`，无 `steer` 回退 `followup`），由主模型按复用可能性调用 `cleanup_subagents({ names })`；保留按 root 去重、新候选再提示、低于阈值重置、成功才记录、Promise 拒绝回滚与失败可重试，不设置 goal。测试 `subagent-auto-cleanup` 28/28（469 断言）、`repo-consistency` 57/57，其余相关测试全绿；详见 §7.7。
+- **2026-12-27 自动清理设置面板改为右侧「是 / 否」分段控件（本地工作区已改并同步 Web，待协调者提交）**：自动清理总开关与模型判定开关不再使用原生 checkbox，改为与“所有子代理使用同一个模型”一致的 `row + segmented` 是/否分段控件；总开关默认「是」，选「否」折叠阈值/模型行，只留总开关行与简短说明，重新开启保留 `modelDecides`。两行通过 `mt-rowInline` 保持单行布局（左侧说明换行、右侧控件固定且不收缩，仅 ≤560px 窄屏断点换行），折叠态不再有蓝色 banner。模型开关选「是」仍弹出二次确认弹窗，选「否」直接提交。测试 `subagent-auto-cleanup` 29/29（481 断言）、`repo-consistency` 57/57，其余相关测试全绿；详见 §7.8。
 - **协调者保留集（`DEFAULT_KEEP`）27 个名字** = 原 21 + `cleanup_subagents` + `timeline_tree` / `timeline_tasks` / `timeline_pull` / `timeline_read` / `timeline_reply`；G3 标题与失败文案都写「期望 27 个」。
 - **worker 黑名单 6 项**：`cleanup_subagents`、`subagent`、`subagent_fork`、`subagent_minimal`、`subagent_ptc`、`subagent_preset`；W1 标题已改为按 `UNUSABLE.length` 显示 6 个。PR 的 0.3 `restrict()` 分支保留，`cleanup_subagents` 在两种宿主上都进 deny。
 - **合并冲突（2026-12-25 记录）**：唯一应用冲突是 `docs/test/repo-consistency.mjs` 的 G3 保留集断言；`package.json`、`presets/multitask/worker-guard.mjs` 的冲突是本地 CRLF 整文件行尾差异造成的伪冲突，已按语义解决（分别恢复 `"skills"` 与 `cleanup_subagents` 黑名单项），并统一为 LF。
@@ -503,7 +504,7 @@ Skill 的执行规则：
 
 ---
 
-## 7.7 2026-12-27 自动清理默认值、总开关与通知卡模型判定（最终）
+## 7.7 2026-12-27 自动清理默认值、总开关与通知卡模型判定（宿主最终；设置面板控件后续见 §7.8）
 
 **配置与宿主（`lib/index.js`、`lib/subagent-cleanup.js`）**
 
@@ -517,8 +518,8 @@ Skill 的执行规则：
 **设置面板（`lib/client.js`）**
 
 - `AutoCleanupController` 投影新增 `enabled`、`thresholdAuto`、`minThreshold`（从 `LimitsController` 的 `activeText` 读取并回落 8）、`enabledFailed`、`modelDecidesFailed`；`snapshotValue` 读 `enabled !== false`、`threshold`、`modelDecides === true`。`commit` 支持 `{ enabled }`、`{ threshold }`、`{ modelDecides }` 及组合，写入整块并保留未知键，分字段记录失败；只提交 `enabled`/`modelDecides` 时保留 threshold。
-- `AutoCleanupSection` 顶部总开关（原生 checkbox，`enabled` 默认勾选）直接提交 `{ enabled }`；`enabled === false` 仅显示总开关与“自动清理已关闭；手动 cleanup_subagents 仍可用”，隐藏阈值、模型开关和详细说明。开启后阈值行显示 `minThreshold`（配置 `threshold: 0` 时显示当前最低值并标记为跟随并行上限）；用户清空或输入 0 提交 `threshold: 0` 恢复 auto，自定义正整数必须 ≥ `minThreshold`。`LimitRow` 新增 `allowZeroAuto` / `invalidParams`，保留其它调用兼容。
-- 模型开关未开启时点击仅打开本地 `pendingConfirm` 模态框（fixed 遮罩、`role="dialog"`、`aria-modal="true"`，Escape/遮罩取消），正文说明注入可折叠 `subagent-settled` 通知卡、肯定不复用才归档、可能复用/不确定保留、运行中不归档、会额外消耗更多 token、不设置 goal；确认才提交 `{ modelDecides: true }`，取消保持关闭。已开启取消勾选直接提交 `{ modelDecides: false }`。卡片内的 `autoCleanupModelHint` 已精简为一句。
+- `AutoCleanupSection` 顶部总开关（`enabled` 默认开）直接提交 `{ enabled }`；`enabled === false` 只显示总开关这一行及其说明“手动 cleanup_subagents 仍可用”，隐藏阈值、模型开关和详细说明。开启后阈值行显示 `minThreshold`（配置 `threshold: 0` 时显示当前最低值并标记为跟随并行上限）；用户清空或输入 0 提交 `threshold: 0` 恢复 auto，自定义正整数必须 ≥ `minThreshold`。`LimitRow` 新增 `allowZeroAuto` / `invalidParams`，保留其它调用兼容。（2026-12-27 后续改版：总开关与模型开关均已改为右侧「是 / 否」分段控件，不再使用原生 checkbox，见 §7.8。）
+- 模型开关未开启时切到「是」仅打开本地 `pendingConfirm` 模态框（fixed 遮罩、`role="dialog"`、`aria-modal="true"`，Escape/遮罩取消），正文说明注入可折叠 `subagent-settled` 通知卡、肯定不复用才归档、可能复用/不确定保留、运行中不归档、会额外消耗更多 token、不设置 goal；确认才提交 `{ modelDecides: true }`，取消保持关闭。已开启时切到「否」直接提交 `{ modelDecides: false }`。卡片内的 `autoCleanupModelHint` 已精简为一句。
 
 **测试（2026-12-27 实跑，全部串行）**
 
@@ -543,6 +544,33 @@ Skill 的执行规则：
 - 未改 Web profile 配置、Better Sidebar 或其他文件；desktop `node_modules\dsh-multitask` 仍为指向 `E:\dsh-multitask` 的 Junction；未重启/停止进程。
 
 **状态**：全部改动位于 `E:\dsh-multitask` 工作区与 Web profile 安装副本，待协调者提交；未做 git commit/push/fetch/merge/reset/clean，未重启宿主。
+
+---
+
+## 7.8 2026-12-27 自动清理设置面板：是/否分段控件、折叠与单行布局（宿主逻辑不变）
+
+**背景**：用户要求自动清理设置与「所有子代理使用同一个模型」一致，使用右侧「是 / 否」分段控件而不是 checkbox；随后反馈收起态变形、字体被覆盖以及分段控件在说明文字下方换行，要求改为稳定的单行布局并在 ≤560px 移动断点才允许换行。
+
+**客户端（`lib/client.js`）**
+- 字典：新增 `autoCleanupEnabledDesc`（中：「选「是」：达到阈值自动清理已结束子代理。选「否」：关闭自动清理，手动清理仍可用。」；英：`Yes: automatically clean up finished Subagents at the threshold. No: turn off automatic cleanup; manual cleanup remains available.`）；`autoCleanupNote` 精简；`autoCleanupDisabledNote` 删除（卡片内不再有蓝色横幅）；`autoCleanupModelHint` 精简为「达到阈值时由模型判断哪些已结束子代理可清理（会额外消耗更多 token）」及英文对应。
+- 共享 helper：`row(label, desc, control, key, descBad, descId, className)` 新增可选 `descId` 与 `className`（默认仍为 `mt-row`，不传时其它调用完全兼容）；`segmented(value, options, onChange, key, disabled, describedBy)` 为按钮组加可选 `aria-describedby`。
+- `AutoCleanupSection`：总开关始终渲染，使用 `row + segmented`，值为 `enabled ? "yes" : "no"`，选项文案取 `optSame`/`optPerType`，右侧为是/否；选「否」直接提交 `{ enabled: false }` 并关闭弹窗；选「是」提交 `{ enabled: true }`。`enabled === false` 时只保留总开关行及 `autoCleanupEnabledDesc`，隐藏阈值行、模型行和详细说明，重新开启保留之前的 `modelDecides` 值（不重置）。`enabled === true` 时展开阈值 `LimitRow`（`threshold: 0` 显示当前 `minThreshold` 并跟随并行上限；清空或填 0 恢复 auto；自定义值低于下限标红）与模型判定行；模型行选「是」只设置本地 `pendingConfirm` 打开现有二次确认模态框（fixed 遮罩、`role="dialog"`、`aria-modal="true"`，Escape/点击遮罩取消），确认才提交 `{ modelDecides: true }`，取消保持关闭；选「否」直接提交 `{ modelDecides: false }`。模型行通过 `descId`/`describedBy` 关联 `dsh-mt-auto-cleanup-model-hint`。原 `.mt-autoCleanupCheck` / `.mt-check` CSS 与 checkbox 行已移除。
+- 单行布局：两条自动清理行都传 `className: "mt-rowInline"`。CSS：`.mt-rowInline{flex-wrap:nowrap}`、`.mt-rowInline .mt-rowText{flex:1 1 0;min-width:180px}`、`.mt-rowInline .mt-rowControl{flex:0 0 auto;margin-left:auto}`；`.mt-seg` 加 `flex:0 0 auto;white-space:nowrap`，`.mt-segBtn` 加 `white-space:nowrap;flex:0 0 auto`；既有 `@media (max-width:560px)` 中加 `.mt-rowInline{flex-wrap:wrap}`。590px/560px 的本地无头 Chrome fixture（临时文件已删除）核对：590px 窗口（内容宽 574px）两条行均为 `sameLine=true`、控件靠右且 `noOverflow=true`、segmented `nowrap`；560px 窗口（内容宽 544px）进入断点后允许换行，无溢出。
+- 确认弹窗文案按当前宿主真实行为（通知卡）描述：开启后达到阈值会注入可折叠的 `subagent-settled` / `form: 'notice'` 上下文通知（不是普通用户消息），由主对话协调者模型判断复用：肯定不复用才归档、可能复用或不确定的保留、运行中不归档；不设置 goal；会消耗更多 token。未改为“后台独立 LLM 请求”描述，以免与已提交的 83060b5 宿主行为矛盾。
+
+**测试**
+- `test/subagent-auto-cleanup.mjs`（镜像 `docs/test/subagent-auto-cleanup.mjs`）在 A29 增加静态断言：分段控件、`row`/`segmented` 新参数、`yes`/`no` + `optSame`/`optPerType`、`AutoCleanupSection` 内无 `mt-check`/checkbox、`mt-rowInline` 两条行、单行/不收缩/nowrap/560px 断点 CSS、确认弹窗与 ARIA 仍在。
+- `test/repo-consistency.mjs`（镜像 `docs/test/repo-consistency.mjs`）B4e 同步更新上述静态守卫与精简文案。
+- 2026-12-27 实跑（串行）：`node --check lib/client.js` 通过；`test/subagent-auto-cleanup.mjs` 与 `docs/test/subagent-auto-cleanup.mjs` 均 **29/29 passed，481 assertions**；`test/repo-consistency.mjs` 与镜像均 **57/57 通过，0 失败**；`test/subagent-cleanup.mjs` 与镜像均 9/9；`test/subagent-catalog-filter.mjs` 与镜像均 9/9；`docs/test/dsh-0.3-compat.mjs` 9/9；`docs/test/worker-guard.mjs` 9/9；`docs/test/coordinator-prompt-contract.mjs` 17/17。未运行已知旧失败的 `compaction-settings` / `task-key`。
+- 文档同步：`README.md` / `README.zh.md` 自动清理小节、`docs/DESIGN.md` / `docs/DESIGN_zh.md` 末节（含单行布局与测试说明）已更新；行号以当前文件为准。
+
+**Web profile 同步（2026-12-27 15:22:23 +08:00）**
+- 安装副本：`C:\Users\Senguk\.dsh\profiles\web\node_modules\dsh-multitask\`（`package.json` 版本 1.7.11）。
+- 新备份目录：`C:\Users\Senguk\.dsh\profiles\web\node_modules\.dsh-multitask.backup-segmented-20261227-152223`；覆盖前已把 8 个目标文件按相对路径备份并逐个校验备份 SHA256 与覆盖前一致。
+- 同步文件 8/8，SHA256 源与目标全部一致：`lib/index.js` `1C1B2FC0E6139FEA16AC663FCABDEB912B489888DFC5E68870CF36EF6EE7A590`；`lib/client.js` `081D7A90031751407876B28CDF42A41398A70B81EB285C6825902011E69ED532`；`lib/subagent-cleanup.js` `5E85D29F171703347181DA5D96D0916192CD8FFF706182EBF2235FCB68E03492`；`README.md` `B9702501FB06CF5E32FB9D6DC875D0488879B2C63D8F107341EBD4D70F866D1C`；`README.zh.md` `54DA2928BB8BEC59EFE7320811CE352A8A1728831722D6C5645DE794D5896B16`；`docs/DESIGN.md` `7100C633DC0AFC168CE8268BEB9079D59C75CD600F0C3287EBBC5868A0B3B46E`；`docs/DESIGN_zh.md` `CAFB970497CB0FE9EC5BED0916E3AE3AE1C36460A16B5985BCCB7BD6B18F050F`；`package.json` `7E1C8459BCCD725CC44C6BED3CF0345533EF0F8BCEFCD1CAD43EFFB7D5A74E5F`。目标 `lib/client.js` `node --check` exit 0。
+- 未改 Web profile 配置、Better Sidebar 或其他文件；desktop `node_modules\dsh-multitask` 仍为指向 `E:\dsh-multitask` 的 Junction；未重启/停止进程。
+
+**状态**：改动位于 `E:\dsh-multitask` 工作区（`lib/client.js`、`README.md`、`README.zh.md`、`docs/DESIGN.md`、`docs/DESIGN_zh.md`、`docs/cleanup-subagents-handoff.md`、`docs/test/repo-consistency.mjs`、`docs/test/subagent-auto-cleanup.mjs` 及本地 ignored 测试）和上述 Web profile 安装副本，待协调者提交；未做 git commit/push/fetch/merge/reset/clean。
 
 ---
 
