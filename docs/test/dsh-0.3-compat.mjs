@@ -352,7 +352,7 @@ await test('PTC root failure is contained: worker stays alive on native tools an
   assert.ok(logs.some((message) => message.includes('PTC-COLLAPSE-SKIPPED reason=ptc-registry-threw') && message.includes('registry missing')))
 })
 
-await test('coordinator guard hides wait_agent and noisy tools under 0.3 getAll/restrict', async () => {
+await test('coordinator guard hides wait_agent and noisy tools but keeps Team task tools under 0.3 getAll/restrict', async () => {
   const { apply } = await load('presets/multitask/coordinator-guard.mjs')
   const bus = new Bus()
   const tools = new NewTools(bus, modernNames)
@@ -370,12 +370,13 @@ await test('coordinator guard hides wait_agent and noisy tools under 0.3 getAll/
   await bus.emitAsync('agent/created', { agent })
   assert.ok(tools.root, 'coordinator must install a filtered native root for own-scope tools')
   const visible = tools.getAll(agent).map((d) => d.name)
-  for (const hidden of ['pwsh', 'write', 'edit', 'web_search', 'web_fetch', 'wait_agent', 'team_task_create']) {
+  for (const hidden of ['pwsh', 'write', 'edit', 'web_search', 'web_fetch', 'wait_agent']) {
     assert.ok(!visible.includes(hidden), `${hidden} should be hidden`)
   }
   for (const kept of [
     'read', 'grep', 'glob', 'subagent', 'subagent_minimal', 'subagent_ptc', 'send_message', 'skill',
     'timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read', 'timeline_reply',
+    'team_task_create',
   ]) {
     assert.ok(visible.includes(kept), `${kept} should stay visible`)
   }

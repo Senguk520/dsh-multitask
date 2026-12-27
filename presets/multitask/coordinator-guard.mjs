@@ -47,10 +47,10 @@
  * 这与同生态里的 `dsh-liangshen` preset 的 `tool-catalog.mjs` 是同一个手法。
  *
  * ⚠️ 但「可见」不等于「可摘」：`restrict()` 只认 `restrictableNames`（继承面），
- * 而注册在该 agent **自己 scope** 上的名字（own 层：团队工具的 `spawn_teammate` /
- * `team_task_*` 等）只进可见集。这类名字一旦写进 deny，`restrict()` 会抛错并让
- * **整条收窄失效**（fail open）—— 所以下发前必须再用 `restrictableNames` 过一遍，
- * 把摘不掉的扣下来（见 `sync()`）。
+ * 而注册在该 agent **自己 scope** 上的名字（own 层，例如某些版本里的
+ * `spawn_teammate` / `wait_agent` 等）只进可见集。这类名字一旦写进 deny，
+ * `restrict()` 会抛错并让**整条收窄失效**（fail open）—— 所以下发前必须再用
+ * `restrictableNames` 过一遍，把摘不掉的扣下来（见 `sync()`）。
  *
  * ── 时机为什么必须在组装瀑布之外 ────────────────────────────────────────────
  *
@@ -209,6 +209,17 @@ const DEFAULT_KEEP = [
   'timeline_pull',
   'timeline_read',
   'timeline_reply',
+
+  // ── Team 任务板：Team 启用时由工具提供方按 Agent 放行 ──
+  // `dsh-tool-agent-team` 把四个任务工具放进按 Agent 过滤的 AgentToolRegistry，
+  // 仅当该 Agent 所属的根会话启用 Team 时才对其可见（0.4 始终注册、随 team/mode
+  // 切换可见性；0.3 同样只在 Team 启用时把名字放进可见集）。这里保留它们而不自行
+  // 判断 Team 开关：未启用时工具注册表不会把它们放进当前可见集，启用后根协调者
+  // 与成员使用同一套任务板 schema。
+  'team_task_create',
+  'team_task_list',
+  'team_task_get',
+  'team_task_update',
 
   // ── 与用户交互与自我管理 ──
   'ask_user_question',
