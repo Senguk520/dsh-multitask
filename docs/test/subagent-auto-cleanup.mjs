@@ -1535,9 +1535,17 @@ await test('A29 设置面板自动清理行使用是/否分段控件，移除 ch
     '启用行中英 desc 应简洁说明是/否含义，旧关闭横幅文案应移除',
   )
   assert(
-    /autoCleanupNote:\s*"[^"]*默认开启[^"]*达到阈值[^"]*归档[^"]*可逆[^"]*"/.test(client) &&
-      /autoCleanupNote:\s*"[^"]*On by default[^"]*threshold[^"]*archived automatically[^"]*reversible[^"]*"/.test(client),
-    '卡片说明应精简为默认开启/达阈值自动归档（可逆）',
+    client.includes('autoCleanupNote: "达到阈值时自动归档当前会话已结束的子代理（可逆，不删除对话内容）。"') &&
+      client.includes(`autoCleanupNote: "When the threshold is reached, this session's finished Subagents are archived automatically (reversible; transcripts are kept)."`) &&
+      !/autoCleanupNote:\s*"[^"]*默认开启/.test(client) &&
+      !/autoCleanupNote:\s*"[^"]*On by default/.test(client),
+    '卡片说明应固定为达阈值自动归档（可逆），不写“默认开启/On by default”',
+  )
+  assert(
+    section.includes('note: t("autoCleanupNote"),') &&
+      !section.includes('note: enabled ?') &&
+      section.includes('if (enabled) {'),
+    '卡片头部 note 无论 enabled 状态都应固定显示，关闭时只折叠阈值/模型行',
   )
   assert(
     /autoCleanupModelHint:\s*"[^"]*模型判断[^"]*token[^"]*"/.test(client) &&

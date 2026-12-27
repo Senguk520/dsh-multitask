@@ -909,9 +909,11 @@ test('B4e ★ 自动清理总开关/折叠、阈值 auto 跟随、模型通知�
     '启用行应说明是/否含义，关闭时说明手动 cleanup_subagents 仍可用',
   )
   assert(
-    /autoCleanupNote:\s*"[^"]*默认开启[^"]*达到阈值[^"]*归档[^"]*可逆[^"]*"/.test(client) &&
-      /autoCleanupNote:\s*"[^"]*On by default[^"]*threshold[^"]*archived automatically[^"]*reversible[^"]*"/.test(client),
-    '卡片标题下说明应精简为一句默认开启/达阈值自动归档（可逆）',
+    client.includes('autoCleanupNote: "达到阈值时自动归档当前会话已结束的子代理（可逆，不删除对话内容）。"') &&
+      client.includes(`autoCleanupNote: "When the threshold is reached, this session's finished Subagents are archived automatically (reversible; transcripts are kept)."`) &&
+      !/autoCleanupNote:\s*"[^"]*默认开启/.test(client) &&
+      !/autoCleanupNote:\s*"[^"]*On by default/.test(client),
+    '卡片标题下说明应固定为达阈值自动归档（可逆），不写“默认开启/On by default”',
   )
   assert(
     !client.includes('autoCleanupDisabledNote') && !client.includes('mt-autoCleanupCheck') && !client.includes('mt-check'),
@@ -993,11 +995,12 @@ test('B4e ★ 自动清理总开关/折叠、阈值 auto 跟随、模型通知�
     autoUi.includes('const nextEnabled = value === "yes"') &&
       autoUi.includes('props.commitAutoCleanup({ enabled: nextEnabled })') &&
       autoUi.includes('if (enabled) {') &&
-      autoUi.includes('note: enabled ? t("autoCleanupNote") : undefined') &&
+      autoUi.includes('note: t("autoCleanupNote"),') &&
+      !autoUi.includes('note: enabled ?') &&
       autoUi.includes('"dsh-mt-auto-cleanup-model-hint"') &&
       client.includes('"aria-describedby": describedBy') &&
       !autoUi.includes('autoCleanupDisabledNote'),
-    '分段控件应直接提交 enabled；enabled=false 时折叠阈值/模型行；保留模型说明 aria-describedby 且无关闭横幅',
+    '分段控件应直接提交 enabled；enabled=false 时只折叠阈值/模型行，卡片头部 note 始终显示同一句；保留模型说明 aria-describedby 且无关闭横幅',
   )
   assert(
     client.includes('useStore(props.limitsStore)') &&
