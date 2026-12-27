@@ -719,37 +719,45 @@ test('B4 ★ 四个设置字段（subagentModels / watchdog / compaction / autoC
   const autoNode = loaded.host.Config.dict?.[loaded.host.AUTO_CLEANUP_FIELD_NAME]
   assert(autoNode.type === 'object', 'autoCleanup 在 schema 里必须是一个对象节点（整块 volatile）')
   assert(
-    autoNode.meta?.default?.threshold === 25,
-    `autoCleanup 节点默认 threshold 应为 25，实际 ${JSON.stringify(autoNode.meta?.default)}`,
+    autoNode.meta?.default?.enabled === true,
+    `autoCleanup 节点默认 enabled 应为 true，实际 ${JSON.stringify(autoNode.meta?.default)}`,
+  )
+  assert(
+    autoNode.meta?.default?.threshold === 0,
+    `autoCleanup 节点默认 threshold 应为 0(auto)，实际 ${JSON.stringify(autoNode.meta?.default)}`,
   )
   assert(
     autoNode.meta?.default?.modelDecides === false,
     `autoCleanup 节点默认 modelDecides 应为 false，实际 ${JSON.stringify(autoNode.meta?.default)}`,
   )
-  assert(autoNode.dict?.threshold !== undefined, 'autoCleanup 节点应声明 threshold 子节点')
-  assert(autoNode.dict?.modelDecides !== undefined, 'autoCleanup 节点应声明 modelDecides 子节点')
+  for (const field of ['enabled', 'threshold', 'modelDecides']) {
+    assert(autoNode.dict?.[field] !== undefined, `autoCleanup 节点应声明 ${field} 子节点`)
+    assert(autoNode.dict[field].meta?.volatile !== true, `autoCleanup.${field} 子字段不得再带 volatile`)
+  }
+  assert(autoNode.dict.enabled.type === 'boolean', 'autoCleanup.enabled 必须是 boolean 子节点')
   assert(autoNode.dict.modelDecides.type === 'boolean', 'autoCleanup.modelDecides 必须是 boolean 子节点')
-  assert(autoNode.dict.threshold.meta?.volatile !== true, 'autoCleanup.threshold 子字段不得再带 volatile')
-  assert(autoNode.dict.modelDecides.meta?.volatile !== true, 'autoCleanup.modelDecides 子字段不得再带 volatile')
 })
 
-test('B4b ★ autoCleanup 配置清洗：默认 25、0 关闭、非法值回落、读取走 volatile 引用', () => {
+test('B4b ★ autoCleanup 配置清洗：默认 enabled=true/threshold=0(auto)/modelDecides=false，旧配置兼容，非法值回落', () => {
   assert(loaded.host !== undefined, 'lib/index.js 没加载成功')
-  assert(loaded.host.AUTO_CLEANUP_DEFAULT_THRESHOLD === 25, 'AUTO_CLEANUP_DEFAULT_THRESHOLD 应为 25')
+  assert(loaded.host.AUTO_CLEANUP_DEFAULT_THRESHOLD === 0, 'AUTO_CLEANUP_DEFAULT_THRESHOLD 应为 0(auto)')
   assert(typeof loaded.host.normalizeAutoCleanupSettings === 'function', '缺少 normalizeAutoCleanupSettings 导出')
   assert(typeof loaded.host.readAutoCleanup === 'function', '缺少 readAutoCleanup 导出')
   const normalize = loaded.host.normalizeAutoCleanupSettings
   for (const [input, expected] of [
-    [undefined, 25],
-    [null, 25],
-    ['25', 25],
-    [{}, 25],
-    [{ threshold: 'bad' }, 25],
-    [{ threshold: Number.NaN }, 25],
-    [{ threshold: Number.POSITIVE_INFINITY }, 25],
+    [undefined, 0],
+    [null, 0],
+    ['25', 0],
+    [{}, 0],
+    [{ threshold: 'bad' }, 0],
+    [{ threshold: Number.NaN }, 0],
+    [{ threshold: Number.POSITIVE_INFINITY }, 0],
     [{ threshold: 0 }, 0],
     [{ threshold: -5 }, 0],
+    [{ threshold: 0.4 }, 1],
     [{ threshold: 9.6 }, 10],
+    [{ threshold: 9 }, 9],
+    [{ threshold: 25 }, 25],
     [{ threshold: 1e30 }, Number.MAX_SAFE_INTEGER],
   ]) {
     let actual
@@ -758,7 +766,26 @@ test('B4b ★ autoCleanup 配置清洗：默认 25、0 关闭、非法值回落�
     } catch (error) {
       actual = `threw: ${error.message}`
     }
-    assert(actual === expected, `normalizeAutoCleanupSettings(${JSON.stringify(input)}) 应为 ${expected}，实际 ${actual}`)
+    assert(actual === expected, `normalizeAutoCleanupSettings(${JSON.stringify(input)}).threshold 应为 ${expected}，实际 ${actual}`)
+  }
+  for (const [input, expected] of [
+    [undefined, true],
+    [null, true],
+    [{}, true],
+    ['false', true],
+    [{ enabled: 'false' }, true],
+    [{ enabled: 0 }, true],
+    [{ enabled: null }, true],
+    [{ enabled: false }, false],
+    [{ threshold: 9, modelDecides: true }, true],
+  ]) {
+    let actual
+    try {
+      actual = normalize(input).enabled
+    } catch (error) {
+      actual = `threw: ${error.message}`
+    }
+    assert(actual === expected, `normalizeAutoCleanupSettings(${JSON.stringify(input)}).enabled 应为 ${expected}，实际 ${actual}`)
   }
   for (const [input, expected] of [
     [undefined, false],
@@ -781,27 +808,39 @@ test('B4b ★ autoCleanup 配置清洗：默认 25、0 关闭、非法值回落�
   }
   assert(
     JSON.stringify(loaded.host.normalizeAutoCleanupSettings(undefined)) ===
-      JSON.stringify({ threshold: 25, modelDecides: false }),
-    'normalizeAutoCleanupSettings 缺省结果必须是 { threshold: 25, modelDecides: false }',
+      JSON.stringify({ enabled: true, threshold: 0, modelDecides: false }),
+    'normalizeAutoCleanupSettings 缺省结果必须是 { enabled: true, threshold: 0, modelDecides: false }',
   )
-  const validated = loaded.host.Config['~standard'].validate({ autoCleanup: { threshold: 9, modelDecides: true } })
   assert(
-    loaded.host.readAutoCleanup(validated.value).threshold === 9 &&
+    JSON.stringify(loaded.host.normalizeAutoCleanupSettings({ threshold: 9, modelDecides: true })) ===
+      JSON.stringify({ enabled: true, threshold: 9, modelDecides: true }),
+    '旧配置缺少 enabled 时应默认 true 并保留 threshold/modelDecides',
+  )
+  const validated = loaded.host.Config['~standard'].validate({ autoCleanup: { enabled: false, threshold: 9, modelDecides: true } })
+  assert(
+    loaded.host.readAutoCleanup(validated.value).enabled === false &&
+      loaded.host.readAutoCleanup(validated.value).threshold === 9 &&
       loaded.host.readAutoCleanup(validated.value).modelDecides === true,
-    'readAutoCleanup 应从 volatile 引用读出 threshold 9 与 modelDecides true',
+    'readAutoCleanup 应从 volatile 引用读出 enabled=false、threshold 9 与 modelDecides true',
   )
   assert(
-    JSON.stringify(loaded.host.readAutoCleanup(undefined)) === JSON.stringify({ threshold: 25, modelDecides: false }),
-    'readAutoCleanup(undefined) 应回落到 { threshold: 25, modelDecides: false }',
+    JSON.stringify(loaded.host.readAutoCleanup(undefined)) ===
+      JSON.stringify({ enabled: true, threshold: 0, modelDecides: false }),
+    'readAutoCleanup(undefined) 应回落到 { enabled: true, threshold: 0, modelDecides: false }',
   )
   const invalid = loaded.host.Config['~standard'].validate({ autoCleanup: { threshold: 'bad', modelDecides: 'yes' } })
+  const invalidRead = loaded.host.readAutoCleanup(invalid.value)
   assert(
-    invalid.value.autoCleanup.get().threshold === 25 && invalid.value.autoCleanup.get().modelDecides === false,
-    `validate 遇到非法 threshold/modelDecides 应清洗为 25/false，实际 ${JSON.stringify(invalid.value.autoCleanup.get())}`,
+    invalidRead.enabled === true && invalidRead.threshold === 0 && invalidRead.modelDecides === false,
+    `validate 遇到非法 threshold/modelDecides 应清洗为 0/false 且 enabled 默认 true，实际 ${JSON.stringify(invalidRead)}`,
   )
   assert(
     /readSettings:\s*\(\)\s*=>\s*readAutoCleanup\(config\)/.test(read(HOST_HALF)),
     'apply() 应把 readSettings: () => readAutoCleanup(config) 传给 registerSubagentCleanup',
+  )
+  assert(
+    !read(HOST_HALF).includes('readLlm') && !read(HOST_HALF).includes('readDefaultModel'),
+    '模型判定必须走当前对话通知，不得在 apply() 注入独立 LLM/默认模型接缝',
   )
 })
 
@@ -837,34 +876,60 @@ test('B4c ★ 客户端自动清理：默认值与宿主一致，设置页节顺
   )
 })
 
-test('B4e ★ 模型判定开关与最低阈值：客户端确认弹窗/allowZero/minThreshold，宿主有效阈值 clamp 与并行上限读取', () => {
+test('B4e ★ 自动清理总开关/折叠、阈值 auto 跟随、模型通知确认弹窗、阈值下限 clamp 与无独立 LLM 调用', () => {
   const client = read(CLIENT_HALF)
   const host = read(HOST_HALF)
   const cleanup = read(path.join(ROOT, 'lib', 'subagent-cleanup.js'))
 
   for (const key of [
+    'autoCleanupEnabledLabel',
+    'autoCleanupDisabledNote',
+    'autoCleanupThresholdHint',
+    'autoCleanupThresholdAutoHint',
+    'autoCleanupBelowParallel',
+    'invalidAutoCleanup',
     'autoCleanupModelLabel',
     'autoCleanupModelHint',
     'autoCleanupModelConfirmTitle',
     'autoCleanupModelConfirmBody',
     'autoCleanupModelConfirmOk',
     'autoCleanupModelConfirmCancel',
-    'autoCleanupBelowParallel',
-    'autoCleanupThresholdHint',
-    'invalidAutoCleanup',
   ]) {
     assert(client.includes(`${key}:`), `lib/client.js 缺少自动清理文案键 ${key}`)
   }
+  assert(
+    client.includes('autoCleanupEnabledLabel: "开启自动清理子代理"') &&
+      client.includes('autoCleanupEnabledLabel: "Enable automatic Subagent cleanup"'),
+    '总开关中英文 label 与需求不一致',
+  )
+  assert(
+    client.includes('autoCleanupDisabledNote: "自动清理已关闭；手动 cleanup_subagents 仍可用。"') &&
+      client.includes('autoCleanupDisabledNote: "Automatic cleanup is off; manual cleanup_subagents is still available."'),
+    'enabled=false 必须显示简洁关闭状态并说明手动工具仍可用',
+  )
   assert(
     client.includes('autoCleanupModelLabel: "由模型决定清理哪些子代理"') &&
       client.includes('autoCleanupModelLabel: "Let the model decide which Subagents to clean"'),
     '模型判定开关的中英文 label 与需求原文不一致',
   )
   assert(
-    /autoCleanupModelHint:\s*"[^"]*token/s.test(client) &&
-      /autoCleanupModelConfirmBody:\s*"[^"]*token/s.test(client) &&
-      /autoCleanupModelConfirmBody:\s*"[^"]*会消耗更多 token/s.test(client),
-    '模型开关的提示与确认弹窗文案必须明确说明会消耗更多 token',
+    /autoCleanupModelHint:\s*"[^"]*可折叠[^"]*token[^"]*"/.test(client) &&
+      /autoCleanupModelHint:\s*"[^"]*collapsible[^"]*tokens[^"]*"/.test(client),
+    '模型判定提示应精简为“可折叠上下文通知 + 消耗更多 token”',
+  )
+  assert(
+    /autoCleanupModelConfirmBody:\s*"[^"]*子代理结果[^"]*可折叠[^"]*token[^"]*"/s.test(client) &&
+      /autoCleanupModelConfirmBody:\s*"[^"]*不占用普通用户消息[^"]*"/s.test(client) &&
+      /autoCleanupModelConfirmBody:\s*"[^"]*不设置 goal[^"]*"/s.test(client) &&
+      /autoCleanupModelConfirmBody:\s*"[^"]*不设置 goal[^"]*"|autoCleanupModelConfirmBody:\s*"[^"]*does not set a goal[^"]*"/s.test(client),
+    '确认弹窗正文应说明复用的子代理结果通知卡形式、不占用普通用户消息、不设置 goal 与额外 token',
+  )
+  assert(
+    !client.includes('后台独立模型请求') &&
+      !client.includes('不会向当前对话发送消息') &&
+      !client.includes('读取对话上下文') &&
+      !client.includes('background LLM'),
+    '文案不得再声称后台独立模型请求/不向对话发送消息/读取上下文摘要',
   )
   assert(
     client.includes('"aria-modal": "true"') &&
@@ -880,6 +945,13 @@ test('B4e ★ 模型判定开关与最低阈值：客户端确认弹窗/allowZer
     '开启必须经过确认弹窗才提交 modelDecides:true，取消勾选直接提交 false',
   )
   assert(
+    client.includes('const nextEnabled = event.target.checked === true') &&
+      client.includes('props.commitAutoCleanup({ enabled: nextEnabled })') &&
+      client.includes('if (enabled) {') &&
+      client.includes('note: enabled ? t("autoCleanupNote") : undefined'),
+    '总开关应直接提交 enabled；enabled=false 时应隐藏阈值行、模型开关与详细说明',
+  )
+  assert(
     client.includes('useStore(props.limitsStore)') &&
       client.includes('limitsState?.activeText') &&
       client.includes('const minThreshold = maxActive + 1;'),
@@ -887,16 +959,28 @@ test('B4e ★ 模型判定开关与最低阈值：客户端确认弹窗/allowZer
   )
   assert(
     client.includes('floor: minThreshold') &&
-      client.includes('allowZero: true') &&
+      client.includes('allowZeroAuto: true') &&
+      client.includes('invalidWhenStored:') &&
       client.includes('invalidParams: { minThreshold }') &&
-      client.includes('const zeroAllowed = props.allowZero === true'),
-    '阈值 LimitRow 应使用动态 floor、允许 0，并让 invalid 文案带 minThreshold 参数',
+      client.includes('const autoAllowed = props.allowZeroAuto === true') &&
+      client.includes('const parsed = zeroAllowed ? 0 : parseWhole(shown, props.floor);') &&
+      client.includes('t(props.invalid, props.invalidParams)'),
+    '阈值 LimitRow 应使用动态 floor、0/清空=auto、低值标红，并让 invalid 文案带 minThreshold 参数',
   )
   assert(
-    client.includes('modelDecides: record.modelDecides === true') &&
-      client.includes('modelDecidesFailed') &&
-      client.includes('modelDecides: false'),
-    'AutoCleanupController 应读写 modelDecides 字段并暴露 modelDecidesFailed',
+    client.includes('const threshold = stored.threshold > 0 ? stored.threshold : minThreshold') &&
+      client.includes('thresholdAuto: stored.threshold === 0') &&
+      client.includes('thresholdText: String(threshold)') &&
+      client.includes('thresholdAuto && value === minThreshold ? 0 : value'),
+    '阈值 auto 应显示当前 minThreshold，提交同一值仍保存 0(auto)，并行上限变化后可继续跟随',
+  )
+  assert(
+    client.includes('enabled: record.enabled !== false') &&
+      client.includes('modelDecides: record.modelDecides === true') &&
+      client.includes('const next = { ...stored.record, enabled, threshold, modelDecides };') &&
+      client.includes('enabledFailed') &&
+      client.includes('modelDecidesFailed'),
+    'AutoCleanupController 应读写 enabled/threshold/modelDecides 并暴露分字段失败标记',
   )
   assert(
     cleanup.includes('export function maxActiveSubagentsOf(') &&
@@ -906,26 +990,50 @@ test('B4e ★ 模型判定开关与最低阈值：客户端确认弹窗/allowZer
   )
   assert(
     cleanup.includes('export function effectiveAutoCleanupThreshold(') &&
-      cleanup.includes('Math.max(normalized, safeLimit + 1)') &&
+      cleanup.includes('if (enabled === false) return 0') &&
+      cleanup.includes('const requested = normalized > 0 ? normalized : minimum') &&
+      cleanup.includes('return Math.max(requested, minimum)') &&
       cleanup.includes('threshold-clamped'),
-    '宿主应导出 effectiveAutoCleanupThreshold 并按 maxActive+1 抬高有效阈值（0 保持关闭）',
+    '宿主应导出 effectiveAutoCleanupThreshold：enabled=false→0，threshold=0/非法→maxActive+1，自定义值不低于 maxActive+1',
   )
   assert(
     cleanup.includes('model-decision-skipped: no live root agent') &&
       cleanup.includes('model-decision-failed') &&
       cleanup.includes('prompt-queued=new:') &&
-      cleanup.includes("const mode = modelDecides ? 'model-decision' : 'deterministic'"),
+      cleanup.includes("const mode = !enabled") &&
+      cleanup.includes(": modelDecides ? 'model-decision' : 'deterministic'"),
     '模型判定模式应有可 grep 的跳过/失败/提示日志与 mode 标记',
   )
   assert(
-    cleanup.includes("typeof rootAgent?.steer === 'function'") &&
-      cleanup.includes("delivery === 'steer' ? rootAgent.steer(message) : rootAgent.followup(message)") &&
+    cleanup.includes("kind: 'subagent-settled'") &&
+      cleanup.includes("form: 'notice'") &&
+      cleanup.includes('senderSessionId: sender') &&
+      cleanup.includes('createModelDecisionMessage') &&
+      cleanup.includes('deepFreeze') &&
+      cleanup.includes('summary: boundNoticeSummary'),
+    '模型判定应构造深冻结的 subagent-settled/notice UserMessage 以渲染成可折叠通知卡',
+  )
+  assert(
+    cleanup.includes("rootAgent?.status === 'idle'") &&
+      cleanup.includes("typeof rootAgent.followup === 'function'") &&
+      cleanup.includes("typeof rootAgent?.steer === 'function'") &&
+      cleanup.includes("delivery === 'followup' ? rootAgent.followup(message) : rootAgent.steer(message)") &&
       cleanup.includes('delivery=${delivery}'),
-    '模型判定应优先 rootAgent.steer，仅在 steer 缺失时回退 followup，并在日志/结果标明 delivery',
+    '投递应镜像子代理结果通知：idle 用 followup，running 优先 steer，无 steer 才回退 followup',
+  )
+  assert(
+    !cleanup.includes('llm.stream') &&
+      !cleanup.includes('oneShotDecision') &&
+      !cleanup.includes('readRecentConversationContext') &&
+      !cleanup.includes('deriveMessages') &&
+      !cleanup.includes('AUTO_CLEANUP_DECISION_SYSTEM_PROMPT') &&
+      !host.includes('readLlm') &&
+      !host.includes('readDefaultModel'),
+    '模型判定不得走独立 LLM 请求、系统提示词旁路或复制主对话历史',
   )
   assert(
     /readSettings:\s*\(\)\s*=>\s*readAutoCleanup\(config\)/.test(host),
-    'lib/index.js 的 apply() 应以 readSettings 实时传递 { threshold, modelDecides }',
+    'lib/index.js 的 apply() 应以 readSettings 实时传递 { enabled, threshold, modelDecides }',
   )
 })
 

@@ -15,6 +15,7 @@ import {
 import {
   AUTO_CLEANUP_DEFAULT_MAX_ACTIVE,
   AUTO_CLEANUP_DEFAULT_THRESHOLD as WATCHER_DEFAULT_THRESHOLD,
+  AUTO_CLEANUP_NOTICE_SUMMARY_MAX_CHARS,
   AUTO_CLEANUP_SUMMARY_MAX_CHARS,
   TOOL_NAME,
   createSubagentAutoCleanup,
@@ -91,6 +92,7 @@ function makeFixture(options = {}) {
   const makeRootEntry = (rootId) => ({
     id: rootId,
     live: true,
+    status: options.rootStatus ?? options.rootStatuses?.[rootId] ?? 'idle',
     steer(message) {
       steers.push({ rootId, message })
       return typeof steerHandler === 'function' ? steerHandler(rootId, message, fixture) : undefined
@@ -140,12 +142,13 @@ function makeFixture(options = {}) {
   const agents = {
     list: () => [...agentMap.values()].filter((agent) => agent.live !== false),
     get: (id) => {
-      if (running.has(id)) {
-        return { id, status: 'running', root: agentMap.get(id)?.root }
-      }
       const entry = agentMap.get(id)
-      if (entry === undefined || entry.live === false) return undefined
-      return { ...entry, status: 'idle' }
+      if (entry !== undefined && entry.live === false) return undefined
+      if (running.has(id)) return { ...(entry ?? { id }), status: 'running' }
+      if (entry !== undefined) return { ...entry, status: entry.status ?? 'idle' }
+      // Rows that were never registered as live agents are ordinary finished
+      // descendants (the old fixture did the same), not "no live root" cases.
+      return { id, status: 'idle' }
     },
   }
 
@@ -261,6 +264,10 @@ function makeFixture(options = {}) {
     setFollowupHandler(next) {
       followupHandler = next
     },
+    setRootStatus(rootId, status) {
+      const entry = agentMap.get(rootId)
+      if (entry !== undefined) entry.status = status
+    },
   }
   return fixture
 }
@@ -288,26 +295,39 @@ function makeWatcher(fixture, options = {}) {
 async function run() {
   console.log('\n--- 1. 宿主配置清洗与 volatile schema ---')
 
-  await test('A1 normalizeAutoCleanupSettings 默认 25、0 关闭、非法回落、永不抛错', () => {
-    assert(AUTO_CLEANUP_DEFAULT_THRESHOLD === 25, '默认阈值应为 25')
+  await test('A1 normalizeAutoCleanupSettings 默认 enabled=true/threshold=0(auto)/modelDecides=false、非法回落、永不抛错', () => {
+    assert(AUTO_CLEANUP_DEFAULT_THRESHOLD === 0, '默认阈值应为 0（auto = 并行上限 + 1）')
+    assert(AUTO_CLEANUP_DEFAULT_THRESHOLD === WATCHER_DEFAULT_THRESHOLD, '宿主与 watcher 默认阈值应一致')
     assert(AUTO_CLEANUP_FIELD_NAME === 'autoCleanup', '字段名应为 autoCleanup')
     const invalid = [undefined, null, '25', true, {}, { threshold: '5' }, { threshold: null }, { threshold: NaN }, { threshold: Infinity }, { threshold: -Infinity }, [], { threshold: {} }]
     for (const raw of invalid) {
       const result = normalizeAutoCleanupSettings(raw)
-      assert(result.threshold === 25, `非法输入 ${String(raw)} 应回落 25，实际 ${result.threshold}`)
+      assert(result.enabled === true, `非法输入 ${String(raw)} 的 enabled 应回落 true`)
+      assert(result.threshold === 0, `非法输入 ${String(raw)} 的 threshold 应回落 0(auto)，实际 ${result.threshold}`)
       assert(result.modelDecides === false, `非法输入 ${String(raw)} 的 modelDecides 应为 false`)
     }
     for (const raw of [{ threshold: 25 }, { threshold: 7 }, { threshold: 24.6 }]) {
       const expected = Math.round(raw.threshold)
       const result = normalizeAutoCleanupSettings(raw)
       assert(result.threshold === expected, `${JSON.stringify(raw)} 应清洗为 ${expected}`)
+      assert(result.enabled === true, `${JSON.stringify(raw)} 未声明 enabled 时应为 true`)
       assert(result.modelDecides === false, `${JSON.stringify(raw)} 未声明 modelDecides 时应为 false`)
     }
-    assert(normalizeAutoCleanupSettings({ threshold: 0 }).threshold === 0, '0 应保持为 0（关闭）')
-    assert(normalizeAutoCleanupSettings({ threshold: -3 }).threshold === 0, '负数应收敛为 0（关闭）')
+    assert(normalizeAutoCleanupSettings({ threshold: 0 }).threshold === 0, '0 表示 auto（跟随并行上限+1）')
+    assert(normalizeAutoCleanupSettings({ threshold: -3 }).threshold === 0, '负数应收敛为 0(auto)')
     assert(normalizeAutoCleanupSettings({ threshold: 1e30 }).threshold === Number.MAX_SAFE_INTEGER, '超大值应钳制到安全整数上限')
-    assert(sanitizeThreshold(0) === 0 && sanitizeThreshold(-1) === 0, 'watcher 清洗与宿主一致：<=0 → 0')
-    assert(sanitizeThreshold('x') === 25 && sanitizeThreshold(NaN) === 25 && sanitizeThreshold(Infinity) === 25, 'watcher 清洗与宿主一致：非数字 → 25')
+    for (const value of [undefined, null, 0, 'false', 'true', 1, {}, []]) {
+      assert(normalizeAutoCleanupSettings({ enabled: value }).enabled === true, `enabled=${JSON.stringify(value)} 应视为 true（仅显式 false 关闭）`)
+    }
+    assert(normalizeAutoCleanupSettings({ enabled: false, threshold: 25, modelDecides: true }).enabled === false, 'enabled=false 应保留')
+    assert(normalizeAutoCleanupSettings({ enabled: false }).enabled === false, '仅 enabled=false 缺省阈值也应保留 false')
+    assert(normalizeAutoCleanupSettings({ modelDecides: true }).modelDecides === true, '仅显式布尔 true 保留 modelDecides=true')
+    for (const value of [1, 0, 'true', 'false', 'yes', null, undefined, {}, [], '1']) {
+      assert(normalizeAutoCleanupSettings({ modelDecides: value }).modelDecides === false, `modelDecides=${JSON.stringify(value)} 应清洗为 false`)
+    }
+    assert(sanitizeThreshold(0) === 0 && sanitizeThreshold(-1) === 0, 'watcher 清洗：<=0 → 0(auto)')
+    assert(sanitizeThreshold('x') === 0 && sanitizeThreshold(NaN) === 0 && sanitizeThreshold(Infinity) === 0, 'watcher 清洗：非数字 → 0(auto)')
+    assert(sanitizeThreshold(24.6) === 25, 'watcher 正数四舍五入')
   })
 
   await test('A2 Config.validate 产出 volatile 引用，schema 上 autoCleanup 为整块 volatile 对象', () => {
@@ -315,7 +335,7 @@ async function run() {
       subagentModels: [],
       watchdog: {},
       compaction: {},
-      autoCleanup: { threshold: 9, modelDecides: true },
+      autoCleanup: { enabled: false, threshold: 9, modelDecides: true },
     })
     const keys = Object.keys(validated.value)
     for (const key of ['subagentModels', 'watchdog', 'compaction', 'autoCleanup']) {
@@ -324,22 +344,33 @@ async function run() {
       assert(typeof reference?.get === 'function' && Symbol.for('cosmokit.volatile.write') in reference, `${key} 必须是 volatile 引用`)
     }
     const read = readAutoCleanup(validated.value)
+    assert(read.enabled === false, 'readAutoCleanup 应从 volatile 引用读出 enabled=false')
     assert(read.threshold === 9, 'readAutoCleanup 应从 volatile 引用读出 9')
     assert(read.modelDecides === true, 'readAutoCleanup 应从 volatile 引用读出 modelDecides=true')
-    assert(readAutoCleanup(undefined).threshold === 25, '缺少配置时 readAutoCleanup 应回落 25')
+    assert(readAutoCleanup(undefined).enabled === true, '缺少配置时 readAutoCleanup 的 enabled 应默认 true')
+    assert(readAutoCleanup(undefined).threshold === 0, '缺少配置时 readAutoCleanup 的 threshold 应默认 0(auto)')
     assert(readAutoCleanup(undefined).modelDecides === false, '缺少配置时 readAutoCleanup 的 modelDecides 应为 false')
     const node = Config.dict?.[AUTO_CLEANUP_FIELD_NAME]
     assert(node !== undefined, 'Config.dict 应声明 autoCleanup 节点')
     assert(node.type === 'object' && node.meta?.volatile === true, 'autoCleanup 必须是整块 volatile 对象节点')
-    assert(node.meta?.default?.threshold === 25, 'autoCleanup 节点默认 threshold 应为 25')
+    assert(node.meta?.default?.enabled === true, 'autoCleanup 节点默认 enabled 应为 true')
+    assert(node.meta?.default?.threshold === 0, 'autoCleanup 节点默认 threshold 应为 0(auto)')
     assert(node.meta?.default?.modelDecides === false, 'autoCleanup 节点默认 modelDecides 应为 false')
-    assert(node.dict?.threshold !== undefined, 'autoCleanup 应声明 threshold 子节点')
-    assert(node.dict.threshold.meta?.volatile !== true, 'threshold 子字段不得再带 volatile')
-    assert(node.dict?.modelDecides !== undefined, 'autoCleanup 应声明 modelDecides 子节点')
-    assert(node.dict.modelDecides.meta?.volatile !== true, 'modelDecides 子字段不得再带 volatile')
+    for (const field of ['enabled', 'threshold', 'modelDecides']) {
+      assert(node.dict?.[field] !== undefined, `autoCleanup 应声明 ${field} 子节点`)
+      assert(node.dict[field].meta?.volatile !== true, `${field} 子字段不得再带 volatile`)
+    }
+    assert(node.dict.enabled.type === 'boolean', 'enabled schema 应为 boolean')
+    assert(node.dict.modelDecides.type === 'boolean', 'modelDecides schema 应为 boolean')
     const fallback = Config['~standard'].validate({ autoCleanup: { threshold: 'bad' } })
-    assert(fallback.value.autoCleanup.get().threshold === 25, '非法 threshold 应清洗为 25')
-    assert(readAutoCleanup(fallback.value).modelDecides === false, '缺省 modelDecides 应为 false')
+    const fallbackRead = readAutoCleanup(fallback.value)
+    assert(fallbackRead.enabled === true, '缺省 enabled 应清洗为 true')
+    assert(fallbackRead.threshold === 0, '非法 threshold 应清洗为 0(auto)')
+    assert(fallbackRead.modelDecides === false, '缺省 modelDecides 应为 false')
+    const saved = Config['~standard'].validate({ autoCleanup: { threshold: 9, modelDecides: true } })
+    assert(readAutoCleanup(saved.value).threshold === 9, '旧配置 threshold=9 应原样保留')
+    assert(readAutoCleanup(saved.value).modelDecides === true, '旧配置 modelDecides=true 应原样保留')
+    assert(readAutoCleanup(saved.value).enabled === true, '旧配置缺少 enabled 时应默认 true')
   })
 
   console.log('\n--- 2. 阈值边界与过滤 ---')
@@ -474,20 +505,23 @@ async function run() {
     }
   })
 
-  await test('A8 threshold=0 关闭；热更新为 25 后即时扫描归档', async () => {
-    let threshold = 0
+  await test('A8 enabled=false 关闭；热更新 enabled=true 后即时扫描归档', async () => {
+    let enabled = false
     const fixture = makeFixture({ rows: finishedRows('a', 30) })
-    const watcher = makeWatcher(fixture, { readThreshold: () => threshold })
+    const watcher = makeWatcher(fixture, {
+      // threshold=0 现在是 auto（并行上限+1），关闭必须由 enabled=false 表达。
+      readSettings: () => ({ enabled, threshold: 0, modelDecides: false }),
+    })
     try {
       const off = await watcher.runRootNow('root')
-      assert(off.skipped === 'disabled', `threshold=0 应直接关闭：${JSON.stringify(off)}`)
+      assert(off.skipped === 'disabled' && off.threshold === 0, `enabled=false 应直接关闭：${JSON.stringify(off)}`)
       assert(fixture.listCalls.length === 0, '关闭时不应扫描 listDescendants')
 
       watcher.notifyConfigChanged()
       await watcher.flush()
       assert(fixture.listCalls.length === 0, '热更新前不应扫描')
 
-      threshold = 25
+      enabled = true
       watcher.notifyConfigChanged()
       await watcher.flush()
       assert(fixture.archived.size === 30, `热更新后应立刻归档全部 30 个，实际 ${fixture.archived.size}`)
@@ -725,12 +759,21 @@ async function run() {
     }
   })
 
-  await test('A16 默认启用初始 sweep，默认阈值 25；关闭后不扫描', async () => {
-    const fixture = makeFixture({ rows: finishedRows('a', 25) })
+  await test('A16 默认 enabled=true、threshold=0(auto=maxActive+1=9) 初始 sweep；initialSweep=false 不扫描', async () => {
+    const belowFixture = makeFixture({ rows: finishedRows('a', 8) })
+    const belowWatcher = createSubagentAutoCleanup(serviceCalls(belowFixture), { debounceMs: 0, intervalMs: 0 })
+    try {
+      await belowWatcher.flush()
+      assert(belowFixture.archived.size === 0, '8 个低于默认 auto 阈值 9，不应归档')
+    } finally {
+      belowWatcher.dispose()
+    }
+
+    const fixture = makeFixture({ rows: finishedRows('a', 9) })
     const watcher = createSubagentAutoCleanup(serviceCalls(fixture), { debounceMs: 0, intervalMs: 0 })
     try {
       await watcher.flush()
-      assert(fixture.archived.size === 25, `初始 sweep 应归档 25 个，实际 ${fixture.archived.size}`)
+      assert(fixture.archived.size === 9, `初始 sweep 应按 auto 阈值 9 归档 9 个，实际 ${fixture.archived.size}`)
     } finally {
       watcher.dispose()
     }
@@ -754,7 +797,8 @@ async function run() {
     const registered = []
     const infos = []
     const warns = []
-    let threshold = 0
+    let enabled = false
+    const threshold = 25
     const childLogger = {
       info: (message) => infos.push(String(message)),
       warn: (message) => warns.push(String(message)),
@@ -789,7 +833,7 @@ async function run() {
     }
 
     const handle = registerSubagentCleanup(ctx, (message) => warns.push(String(message)), {
-      readThreshold: () => threshold,
+      readSettings: () => ({ enabled, threshold, modelDecides: false }),
       debounceMs: 0,
       intervalMs: 0,
       initialSweep: false,
@@ -817,14 +861,14 @@ async function run() {
 
     handle.notifyConfigChanged()
     await delay(30)
-    assert(fixture.listCalls.length === 0, 'threshold=0 时热更新也不应扫描')
+    assert(fixture.listCalls.length === 0, 'enabled=false 时热更新也不应扫描')
 
     const byEvent = (event) => listeners.filter((entry) => entry.event === event)
     fixture.registerChild('c1', 'root')
     byEvent('subagent/start')[0].handler({ id: 'c1', parentSessionId: 'root' })
     fixture.removeAgent('c1')
 
-    threshold = 25
+    enabled = true
     handle.notifyConfigChanged()
     await fixture.waitUntil(() => fixture.archived.size === 25, 1000)
     assert(fixture.listCalls.length === 1 && fixture.listCalls[0] === 'root', `热更新后应扫描 root 并归档：${fixture.listCalls.join(',')}`)
@@ -922,190 +966,152 @@ async function run() {
 
   console.log('\n--- 5. 模型判定模式与阈值下限 ---')
 
-  await test('A19 modelDecides 清洗：默认 false、仅布尔 true 为 true，schema 声明 boolean', () => {
-    assert(AUTO_CLEANUP_DEFAULT_THRESHOLD === WATCHER_DEFAULT_THRESHOLD, '宿主与 watcher 的默认阈值应一致')
-    const defaults = normalizeAutoCleanupSettings(undefined)
-    assert(defaults.threshold === 25 && defaults.modelDecides === false, `缺省应为 { threshold: 25, modelDecides: false }：${JSON.stringify(defaults)}`)
-    assert(JSON.stringify(normalizeAutoCleanupSettings({})) === JSON.stringify({ threshold: 25, modelDecides: false }), '空对象应为默认值')
-    assert(normalizeAutoCleanupSettings({ threshold: 25, modelDecides: true }).modelDecides === true, '布尔 true 应保留为 true')
-    assert(normalizeAutoCleanupSettings({ threshold: 0, modelDecides: true }).modelDecides === true, '关闭阈值时也应保留 modelDecides=true')
-    for (const value of [1, 0, 'true', 'false', 'yes', null, undefined, {}, [], '1']) {
-      const result = normalizeAutoCleanupSettings({ threshold: 25, modelDecides: value })
-      assert(result.modelDecides === false, `modelDecides=${JSON.stringify(value)} 应清洗为 false`)
+  await test('A19 设置清洗：enabled 默认 true/仅 false 关闭，threshold 默认 0(auto)，modelDecides 仅 true 为 true', () => {
+    assert(JSON.stringify(normalizeAutoCleanupSettings(undefined)) === JSON.stringify({ enabled: true, threshold: 0, modelDecides: false }), '缺省设置应为 enabled=true, threshold=0(auto), modelDecides=false')
+    assert(JSON.stringify(normalizeAutoCleanupSettings({ enabled: false, threshold: 9, modelDecides: true })) === JSON.stringify({ enabled: false, threshold: 9, modelDecides: true }), '显式设置应原样保留')
+    assert(JSON.stringify(normalizeAutoCleanupSettings({ threshold: 9, modelDecides: true })) === JSON.stringify({ enabled: true, threshold: 9, modelDecides: true }), '旧配置缺 enabled 应默认 true 并保留旧阈值/模型开关')
+
+    for (const value of [undefined, null, 'false', 0, 1, 'true', {}, []]) {
+      assert(normalizeAutoCleanupSettings({ enabled: value }).enabled === true, `enabled=${JSON.stringify(value)} 应视为 true`)
     }
-    for (const raw of [null, 'x', 1, true, []]) {
-      assert(normalizeAutoCleanupSettings(raw).modelDecides === false, `非法输入 ${JSON.stringify(raw)} 应给出 modelDecides=false`)
+    assert(normalizeAutoCleanupSettings({ enabled: false }).enabled === false, '只有 enabled=false 才关闭')
+    for (const value of [undefined, null, 'true', 1, 'yes', {}, []]) {
+      assert(normalizeAutoCleanupSettings({ modelDecides: value }).modelDecides === false, `modelDecides=${JSON.stringify(value)} 应视为 false`)
     }
-    const node = Config.dict?.[AUTO_CLEANUP_FIELD_NAME]?.dict?.modelDecides
-    assert(node?.type === 'boolean', `schema 中 modelDecides 应为 boolean 节点：${JSON.stringify(node)}`)
-    const enabled = Config['~standard'].validate({ autoCleanup: { threshold: 9, modelDecides: true } })
-    assert(readAutoCleanup(enabled.value).modelDecides === true, 'validate 应保留合法的 modelDecides=true')
-    const disabled = Config['~standard'].validate({ autoCleanup: { threshold: 9, modelDecides: false } })
-    assert(readAutoCleanup(disabled.value).modelDecides === false, 'validate 应保留合法的 modelDecides=false')
+    assert(normalizeAutoCleanupSettings({ modelDecides: true }).modelDecides === true, 'modelDecides=true 应保留')
+
+    assert(normalizeAutoCleanupSettings({ threshold: 0 }).threshold === 0, 'threshold=0 表示 auto')
+    assert(normalizeAutoCleanupSettings({ threshold: -5 }).threshold === 0, '负 threshold 应规范化为 0(auto)')
+    for (const value of [undefined, null, '5', 'abc', true, NaN, Infinity, -Infinity, {}, []]) {
+      assert(normalizeAutoCleanupSettings({ threshold: value }).threshold === 0, `非法 threshold=${String(value)} 应规范化为 0(auto)`)
+    }
+    assert(normalizeAutoCleanupSettings({ threshold: 0.4 }).threshold === 1, '正数四舍五入后至少为 1')
+    assert(normalizeAutoCleanupSettings({ threshold: 24.6 }).threshold === 25, '正数应四舍五入')
+    assert(normalizeAutoCleanupSettings({ threshold: 9 }).threshold === 9, '旧阈值 9 应保留')
+    assert(normalizeAutoCleanupSettings({ threshold: 25 }).threshold === 25, '旧阈值 25 应保留')
+    assert(normalizeAutoCleanupSettings(null).threshold === 0, '非对象输入不得抛错')
+    assert(AUTO_CLEANUP_DEFAULT_THRESHOLD === 0 && WATCHER_DEFAULT_THRESHOLD === 0, '宿主与 watcher 默认 threshold 都应为 0(auto)')
   })
 
-  await test('A20 有效阈值下限：maxActive+1、0 关闭、读取失败回落 8，并在 watcher 中 clamp', async () => {
-    assert(AUTO_CLEANUP_DEFAULT_MAX_ACTIVE === 8, 'maxActive 默认回退值应为 8')
-    assert(effectiveAutoCleanupThreshold(5, 8) === 9, 'threshold=5,maxActive=8 应抬升为 9')
-    assert(effectiveAutoCleanupThreshold(8, 8) === 9, 'threshold=maxActive 应抬升至 maxActive+1')
-    assert(effectiveAutoCleanupThreshold(25, 8) === 25, 'threshold=25,maxActive=8 保持不变')
-    assert(effectiveAutoCleanupThreshold(0, 8) === 0, 'threshold=0 表示关闭，不受下限影响')
-    assert(effectiveAutoCleanupThreshold(-3, 8) === 0, '负数阈值按关闭处理')
-    assert(effectiveAutoCleanupThreshold(25, 30) === 31, 'maxActive=30,threshold=25 应抬升为 31')
-    assert(effectiveAutoCleanupThreshold(5) === 9, '缺省 maxActive 应按 8 计算')
-    for (const invalid of [0, -1, 3.5, '8', NaN, null, undefined]) {
-      assert(effectiveAutoCleanupThreshold(5, invalid) === 9, `非法 maxActive=${JSON.stringify(invalid)} 应回落 8`)
-    }
-    assert(effectiveAutoCleanupThreshold(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER) === Number.MAX_SAFE_INTEGER, '极大上限不得溢出或抛错')
+  await test('A20 有效阈值：enabled=false→0；threshold=0/非法→maxActive+1；自定义值≥maxActive+1；maxActive 读取兜底 8', async () => {
+    assert(effectiveAutoCleanupThreshold(0, 8, false) === 0, 'enabled=false 时有效阈值应为 0')
+    assert(effectiveAutoCleanupThreshold(25, 8, false) === 0, 'enabled=false 时即使有自定义阈值也不生效')
+    assert(effectiveAutoCleanupThreshold(0, 8) === 9, 'threshold=0(auto) 时有效阈值为 maxActive+1=9')
+    assert(effectiveAutoCleanupThreshold(-3, 8) === 9, '负 threshold 应按 auto 处理')
+    assert(effectiveAutoCleanupThreshold('bad', 8) === 9, '非数字 threshold 应按 auto 处理')
+    assert(effectiveAutoCleanupThreshold(5, 8) === 9, '低于并行上限+1 的阈值应被抬升到 9')
+    assert(effectiveAutoCleanupThreshold(9, 8) === 9, 'threshold=9 与 minThreshold 相同应保持 9')
+    assert(effectiveAutoCleanupThreshold(25, 8) === 25, '大于下限的自定义阈值应保持 25')
+    assert(effectiveAutoCleanupThreshold(25, 30) === 31, 'maxActive=30 时自定义 25 应被抬升到 31')
+    assert(effectiveAutoCleanupThreshold(0, 30) === 31, 'maxActive=30 的 auto 阈值应为 31')
+    assert(effectiveAutoCleanupThreshold(0, 8.5) === 9, '非法 maxActive 应回落默认 8')
+
     assert(maxActiveSubagentsOf({ subagents: { config: { maxActiveSubagents: { get: () => 12 } } } }) === 12, 'maxActiveSubagentsOf 应读取配置值')
     assert(maxActiveSubagentsOf({ subagents: { config: { maxActiveSubagents: { get: () => { throw new Error('config down') } } } } }) === 8, 'get 抛错应回落 8')
-    for (const invalid of [0, -2, 3.5, '8', NaN, null]) {
+    for (const invalid of [0, -1, 1.5, NaN, Infinity, '8', null, undefined]) {
       const services = { subagents: { config: { maxActiveSubagents: { get: () => invalid } } } }
-      assert(maxActiveSubagentsOf(services) === 8, `非法 maxActive=${JSON.stringify(invalid)} 应回落 8`)
+      assert(maxActiveSubagentsOf(services) === 8, `非法 maxActive=${String(invalid)} 应回落 8`)
     }
     assert(maxActiveSubagentsOf(undefined) === 8 && maxActiveSubagentsOf({}) === 8, '缺少 subagents.config 应回落 8')
+    assert(AUTO_CLEANUP_DEFAULT_MAX_ACTIVE === 8, '默认并行上限常量为 8')
 
-    // maxActive=30: configured=25 must behave as 31 (30 rows below, 31 trigger).
-    const wide = makeFixture({ maxActive: 30, rows: finishedRows('w', 30) })
-    const wideWatcher = makeWatcher(wide, { readSettings: () => ({ threshold: 25, modelDecides: false }) })
+    const clampFixture = makeFixture({ maxActive: 30, rows: finishedRows('clamp', 30) })
+    const clampWatcher = makeWatcher(clampFixture, { readSettings: () => ({ threshold: 25, modelDecides: false }) })
     try {
-      const below = await wideWatcher.runRootNow('root')
-      assert(below.skipped === 'below-threshold' && below.eligible === 30, `30 个应低于有效阈值 31：${JSON.stringify(below)}`)
-      assert(below.threshold === 31 && below.configuredThreshold === 25 && below.maxActive === 30, `结果应报告配置值与有效值：${JSON.stringify(below)}`)
-      assert(wide.archiveLog.length === 0, '30 个不应触发归档')
-      wide.addRows('root', [row('w-30', 'w-30')])
-      const at = await wideWatcher.runRootNow('root')
-      assert(at.archived === 31 && at.threshold === 31, `31 个应触发并归档 31：${JSON.stringify(at)}`)
-      assert(at.archivedIds.length === 31, 'archivedIds 应包含 31 项')
-      const clampLogs = wide.logs.filter((entry) => entry.message.includes('threshold-clamped configured=25 effective=31 maxActive=30'))
-      assert(clampLogs.length === 1, `应记录一次 threshold-clamped 日志，实际 ${JSON.stringify(wide.logs)}`)
-      await wideWatcher.runRootNow('root')
-      assert(wide.logs.filter((entry) => entry.message.includes('threshold-clamped configured=25 effective=31 maxActive=30')).length === 1, '重复扫描不应重复刷 threshold-clamped 日志')
+      const below = await clampWatcher.runRootNow('root')
+      assert(below.skipped === 'below-threshold' && below.threshold === 31, `30 个低于被抬升后的 31：${JSON.stringify(below)}`)
+      assert(clampFixture.archiveLog.length === 0, '低于抬升阈值不应归档')
+      const clampLogs = clampFixture.logs.filter((entry) => entry.message.includes('threshold-clamped'))
+      assert(clampLogs.length === 1 && clampLogs[0].message.includes('configured=25') && clampLogs[0].message.includes('effective=31') && clampLogs[0].message.includes('maxActive=30'), `应记录 configured/effective/maxActive：${JSON.stringify(clampFixture.logs)}`)
+      await clampWatcher.runRootNow('root')
+      assert(clampFixture.logs.filter((entry) => entry.message.includes('threshold-clamped')).length === 1, 'clamp 日志应限频，不重复刷屏')
+      clampFixture.addRows('root', [row('clamp-30', 'clamp-30')])
+      const at = await clampWatcher.runRootNow('root')
+      assert(at.archived === 31, `达到 31 个应归档全部：${JSON.stringify(at)}`)
     } finally {
-      wideWatcher.dispose()
+      clampWatcher.dispose()
     }
 
-    // Configured threshold 8 with maxActive 8 must behave as 9 (and watch maxActive changes live).
-    const tight = makeFixture({ maxActive: 8, rows: finishedRows('t', 8) })
-    const settings = { threshold: 8, modelDecides: false }
-    const tightWatcher = makeWatcher(tight, { readSettings: () => settings })
+    const autoFixture = makeFixture({ maxActive: 8, rows: finishedRows('auto', 9) })
+    const autoWatcher = makeWatcher(autoFixture, { readSettings: () => ({ threshold: 0, modelDecides: false }) })
     try {
-      const below = await tightWatcher.runRootNow('root')
-      assert(below.skipped === 'below-threshold' && below.eligible === 8 && below.threshold === 9, `8 个应低于有效阈值 9：${JSON.stringify(below)}`)
-      tight.addRows('root', [row('t-8', 't-8')])
-      const at = await tightWatcher.runRootNow('root')
-      assert(at.archived === 9 && at.threshold === 9, `9 个应触发并归档 9：${JSON.stringify(at)}`)
-      tight.setMaxActive(0)
-      const fallbackThreshold = effectiveAutoCleanupThreshold(5, tight.subagents.config.maxActiveSubagents.get())
-      assert(fallbackThreshold === 9, 'maxActive 为非法 0 时应回落 8 并抬升到 9')
+      const result = await autoWatcher.runRootNow('root')
+      assert(result.threshold === 9 && result.archived === 9, `auto 阈值应跟随并行上限+1=9：${JSON.stringify(result)}`)
     } finally {
-      tightWatcher.dispose()
+      autoWatcher.dispose()
     }
   })
 
-  await test('A21 modelDecides=true：达阈值不归档，优先 steer 收到合法 UserMessage 与完整候选/prompt', async () => {
+  await test('A21 modelDecides=true：达阈值不归档，向 idle root 发 subagent-settled notice（followup）', async () => {
     const fixture = makeFixture({
       maxActive: 2,
-      rows: [row('c0', 'team/alpha', { mode: 'continuable' })],
+      rows: [row('a1', 'alpha-one'), row('a2', 'alpha-two'), row('a3', 'alpha-three')],
     })
-    const settings = { threshold: 3, modelDecides: true }
-    const watcher = makeWatcher(fixture, { readSettings: () => settings })
+    let deriveCalls = 0
+    fixture.agentMap.get('root').session = {
+      deriveMessages() {
+        deriveCalls += 1
+        return []
+      },
+    }
+    const watcher = makeWatcher(fixture, { readSettings: () => ({ enabled: true, threshold: 3, modelDecides: true }) })
     try {
-      // Record a summary through the real subagent/start + subagent/end path
-      // while only 1 candidate exists (below threshold).
-      fixture.registerChild('c0', 'root')
-      watcher.observeStart({ id: 'c0', parentSessionId: 'root' })
-      fixture.removeAgent('c0')
-      watcher.observeEnd({
-        id: 'c0',
-        parentSessionId: 'root',
-        lastAssistantMessage: [
-          { type: 'text', text: '  Finished   the audit.\nAwaiting review.  ' },
-          { type: 'image', data: 'ignored' },
-        ],
-      })
-      await watcher.flush()
-      assert(fixture.steers.length === 0 && fixture.followups.length === 0 && fixture.archiveLog.length === 0, '低于阈值时不应 steer/followup 或归档')
-
-      fixture.addRows('root', [
-        row('c1', 'team/beta', { mode: 'continuable' }),
-        row('c2', 'other/gamma', { mode: 'one-shot' }),
-        row('run-1', 'team/running', { mode: 'continuable' }),
-      ])
-      fixture.running.add('run-1')
       const result = await watcher.runRootNow('root')
-      assert(result.mode === 'model-decision', `结果 mode 应为 model-decision：${JSON.stringify(result)}`)
-      assert(result.triggered === true && result.prompted === 3 && result.eligible === 3, `应提示 3 个候选：${JSON.stringify(result)}`)
-      assert(result.skipped === 'model-decision' && result.skippedRunning === 1, `结果应标识 model-decision 且跳过 1 个运行中：${JSON.stringify(result)}`)
-      assert(result.threshold === 3 && result.configuredThreshold === 3 && result.maxActive === 2 && result.delivery === 'steer', `结果应包含阈值、并行上限与 delivery=steer：${JSON.stringify(result)}`)
-      assert(fixture.archiveLog.length === 0 && fixture.archived.size === 0, '模型判定模式不得直接归档')
-      assert(fixture.steers.length === 1 && fixture.steers[0].rootId === 'root', '应只调用一次 rootAgent.steer')
-      assert(fixture.followups.length === 0, 'steer 可用时不得调用 rootAgent.followup')
+      assert(result.triggered === true && result.prompted === 3 && result.totalCandidates === 3, `应提示 3 个候选：${JSON.stringify(result)}`)
+      assert(result.mode === 'model-decision' && result.delivery === 'followup' && result.skipped === 'model-decision', `应走模型通知模式：${JSON.stringify(result)}`)
+      assert(fixture.followups.length === 1 && fixture.steers.length === 0, 'idle root 应调用 followup，不调用 steer')
+      assert(fixture.followups[0].rootId === 'root' && fixture.archiveLog.length === 0, '不得归档，followup 应发给 root')
+      const message = fixture.followups[0].message
+      assert(typeof message.id === 'string' && message.id !== '', 'message.id 应为非空字符串')
+      assert(message.role === 'user' && Array.isArray(message.content) && message.content.length > 0, 'message 应为 user 且带 content')
+      assert(message.content[0].type === 'text' && typeof message.content[0].text === 'string' && message.content[0].text.includes('cleanup_subagents'), 'content 应包含文本 prompt 与 cleanup_subagents 指引')
+      assert(message.source?.kind === 'subagent-settled' && message.source?.form === 'notice', `source 应为 subagent-settled/notice：${JSON.stringify(message.source)}`)
+      assert(typeof message.source.summary === 'string' && message.source.summary !== '' && message.source.summary.includes('子代理自动清理'), 'summary 应为非空中文短摘要')
+      assert(message.source.summary.length <= AUTO_CLEANUP_NOTICE_SUMMARY_MAX_CHARS, 'summary 长度应受 120 字符上限约束')
+      assert(message.source.senderSessionId === 'root', 'senderSessionId 应为非空合法 root id')
 
-      const message = fixture.steers[0].message
-      assert(message !== null && typeof message === 'object', 'steer 应收到 UserMessage 对象')
-      assert(typeof message.id === 'string' && message.id.length > 0, `message.id 应为非空字符串：${message.id}`)
-      assert(message.role === 'user', `message.role 应为 user：${message.role}`)
-      assert(Array.isArray(message.content) && message.content.length === 1, 'message.content 应为单元素数组')
-      assert(message.content[0]?.type === 'text' && typeof message.content[0]?.text === 'string', 'content[0] 应为 text block')
-      assert(message.source !== null && typeof message.source === 'object' && message.source.kind === 'user', 'message.source.kind 应为 user')
-      const text = message.content[0].text
-      assert(text.includes('[子代理自动清理通知]'), 'prompt 应标明自动清理通知')
-      assert(text.includes('有效阈值：3') && text.includes('当前候选总数：3'), 'prompt 应包含有效阈值与候选总数')
-      assert(text.includes('肯定不会再被复用') && text.includes('可能会被复用'), 'prompt 应说明复用判断规则')
-      assert(text.includes('cleanup_subagents({ names: [...] })'), 'prompt 应给出 cleanup_subagents names 调用指引')
-      assert(text.includes('不要用空 names 清理全部'), 'prompt 应限制空 names 清理全部')
-      assert(text.includes('运行中的子代理不会归档'), 'prompt 应说明运行中的不归档')
-      assert(text.includes('如果所有候选都可能被复用'), 'prompt 应允许全部保留并说明')
-      for (const expected of ['team/alpha', 'sessionId: c0', 'mode: continuable', 'Finished the audit. Awaiting review.', 'team/beta', 'sessionId: c1', 'other/gamma', 'sessionId: c2', 'mode: one-shot']) {
-        assert(text.includes(expected), `prompt 应包含候选信息 ${expected}：${text}`)
+      assert(Object.isFrozen(message) && Object.isFrozen(message.content) && Object.isFrozen(message.content[0]) && Object.isFrozen(message.source), 'message 及嵌套对象应冻结')
+      const prompt = message.content[0].text
+      for (const expected of ['有效阈值 3', '共 3 个', 'alpha-one', 'alpha-two', 'alpha-three', '"sessionId":"a1"', '"sessionId":"a3"', '"mode":"continuable"', '肯定不会被复用', '可能会被复用', '不要用空 names', '运行中的子代理']) {
+        assert(prompt.includes(expected), `prompt 应包含 ${expected}：${prompt}`)
       }
-      assert(!text.includes('run-1') && !text.includes('team/running'), '运行中的子代理不应出现在候选列表')
-      assert(text.includes('本次列出全部候选（3 个）'), '首次提示应说明列出全部候选')
-      assert(fixture.logs.some((entry) => entry.level === 'info' && entry.message.includes('mode=model-decision prompt-queued=new:3 total:3 delivery=steer')), `应记录 prompt-queued 与 delivery=steer 日志：${JSON.stringify(fixture.logs)}`)
+      assert(deriveCalls === 0, '模型判定不得读取/复制主对话历史（deriveMessages）')
+      assert(fixture.logs.some((entry) => entry.level === 'info' && entry.message.includes('mode=model-decision') && entry.message.includes('prompt-queued=new:3 total:3 delivery=followup')), '应记录入选日志、delivery 与排队数量')
     } finally {
       watcher.dispose()
     }
   })
 
-  await test('A22 模型模式防重复提示：同一候选不重复 steer、新候选只列新增、低于阈值后重置', async () => {
+  await test('A22 模型模式去重：同一候选不重复 steer，新候选只列新增，低于阈值后重置', async () => {
     const fixture = makeFixture({
       maxActive: 2,
-      rows: [
-        row('a1', 'team/alpha-one'),
-        row('a2', 'team/alpha-two'),
-        row('a3', 'team/alpha-three'),
-      ],
+      rows: [row('a1', 'alpha-one'), row('a2', 'alpha-two'), row('a3', 'alpha-three')],
     })
-    const settings = { threshold: 3, modelDecides: true }
-    const watcher = makeWatcher(fixture, { readSettings: () => settings })
+    fixture.setRootStatus('root', 'running')
+    const watcher = makeWatcher(fixture, { readSettings: () => ({ enabled: true, threshold: 3, modelDecides: true }) })
     try {
       const first = await watcher.runRootNow('root')
-      assert(first.triggered === true && first.prompted === 3 && fixture.steers.length === 1, `首次应提示 3 个：${JSON.stringify(first)}`)
+      assert(first.triggered === true && first.prompted === 3 && first.delivery === 'steer' && fixture.steers.length === 1 && fixture.followups.length === 0, `running root 应 steer 且不调用 followup：${JSON.stringify(first)}`)
       const prompt1 = fixture.steers[0].message.content[0].text
-      for (const expected of ['alpha-one', 'alpha-two', 'alpha-three']) assert(prompt1.includes(expected), `首次 prompt 应包含 ${expected}`)
+      assert(prompt1.includes('本次列出全部 3 个候选'), '首次 prompt 应说明列出全部候选')
 
       const second = await watcher.runRootNow('root')
-      assert(second.triggered === false && second.prompted === 0 && second.skipped === 'already-prompted', `同一候选集合不应重复提示：${JSON.stringify(second)}`)
-      assert(fixture.steers.length === 1 && fixture.archiveLog.length === 0, '重复检查不应追加 steer 或归档')
+      assert(second.triggered === false && second.skipped === 'already-prompted' && second.prompted === 0 && fixture.steers.length === 1, '同一候选集合不得重复 steer')
+      assert(second.eligible === 3 && fixture.archiveLog.length === 0, '不应归档')
 
-      fixture.addRows('root', [row('a4', 'team/beta-new')])
+      fixture.addRows('root', [row('a4', 'beta-new')])
       const third = await watcher.runRootNow('root')
-      assert(third.triggered === true && third.prompted === 1 && third.eligible === 4, `新增候选应触发 1 条新提示：${JSON.stringify(third)}`)
-      assert(fixture.steers.length === 2, '新候选出现后应再次 steer')
+      assert(third.triggered === true && third.prompted === 1 && third.promptedIds.length === 1 && third.promptedIds[0] === 'a4' && fixture.steers.length === 2, `新候选出现应再次 steer：${JSON.stringify(third)}`)
       const prompt2 = fixture.steers[1].message.content[0].text
-      assert(prompt2.includes('beta-new') && prompt2.includes('sessionId: a4'), '第二次 prompt 应包含新候选')
-      for (const oldName of ['alpha-one', 'alpha-two', 'alpha-three', 'sessionId: a1', 'sessionId: a2', 'sessionId: a3']) {
+      for (const oldName of ['alpha-one', 'alpha-two', 'alpha-three', '"sessionId":"a1"', '"sessionId":"a2"', '"sessionId":"a3"']) {
         assert(!prompt2.includes(oldName), `第二次 prompt 不应重复列出旧候选 ${oldName}：${prompt2}`)
       }
-      assert(prompt2.includes('当前候选总数：4') && prompt2.includes('有效阈值：3'), '第二次 prompt 应包含新的总数与阈值')
-      assert(prompt2.includes('本次新增候选数量：1') && prompt2.includes('此前已经提示过的候选不再重复列出'), '第二次 prompt 应说明只列新增候选')
-      assert(third.promptedIds.length === 1 && third.promptedIds[0] === 'a4', 'promptedIds 应只含新候选')
+      assert(prompt2.includes('共 4 个（有效阈值 3）') && prompt2.includes('新增的 1 个候选'), '第二次 prompt 应包含新的总数与阈值，并说明只列新增候选')
+      assert(prompt2.includes('beta-new') && prompt2.includes('"sessionId":"a4"'), '第二次 prompt 应包含新候选')
 
       const fourth = await watcher.runRootNow('root')
       assert(fourth.skipped === 'already-prompted' && fixture.steers.length === 2, '再次检查不应重复提示新候选')
 
-      // Drop below threshold: the per-root prompted set must reset.
       fixture.archived.add('a1')
       fixture.archived.add('a2')
       const below = await watcher.runRootNow('root')
@@ -1118,21 +1124,17 @@ async function run() {
       for (const expected of ['alpha-one', 'alpha-two', 'alpha-three', 'beta-new']) {
         assert(prompt3.includes(expected), `重置后的 prompt 应包含 ${expected}`)
       }
-      assert(prompt3.includes('本次列出全部候选（4 个）'), '重置后应重新视为首次提示')
-
-      const ids = new Set(fixture.steers.map((entry) => entry.message.id))
-      assert(ids.size === 3, '每次 steer 应生成不同的 message.id')
-      assert(fixture.followups.length === 0, '优先 steer 时全程不得调用 followup')
-      assert(fixture.archiveLog.length === 0, '模型判定模式全程不应自动归档')
+      assert(prompt3.includes('本次列出全部 4 个候选'), '重置后应重新视为首次提示')
+      assert(new Set(fixture.steers.map((entry) => entry.message.id)).size === 3, '每次 steer 应生成不同的 message.id')
+      assert(fixture.followups.length === 0 && fixture.archiveLog.length === 0, 'running root 全程不调用 followup，模型判定不自动归档')
     } finally {
       watcher.dispose()
     }
   })
 
-  await test('A23 无 live root agent / steer 抛错或 Promise 拒绝：不归档、不抛错、限频告警且可重试', async () => {
+  await test('A23 无 root/无可投递方法、steer 同步抛错或 Promise 拒绝：不归档、不抛错、限频告警且可重试', async () => {
     const fixture = makeFixture({ maxActive: 2, rows: finishedRows('f', 3) })
-    const settings = { threshold: 3, modelDecides: true }
-    const watcher = makeWatcher(fixture, { readSettings: () => settings })
+    const watcher = makeWatcher(fixture, { readSettings: () => ({ enabled: true, threshold: 3, modelDecides: true }) })
     try {
       fixture.removeAgent('root')
       const missing1 = await watcher.runRootNow('root')
@@ -1140,9 +1142,8 @@ async function run() {
       for (const result of [missing1, missing2]) {
         assert(result.triggered === false && result.prompted === 0 && result.skipped === 'model-decision-skipped', `无 root agent 时应跳过：${JSON.stringify(result)}`)
       }
-      assert(fixture.archiveLog.length === 0 && fixture.steers.length === 0 && fixture.followups.length === 0, '无 root agent 时不得归档、steer 或 followup')
-      const noRootWarns = fixture.logs.filter((entry) => entry.level === 'warn' && entry.message.includes('model-decision-skipped: no live root agent'))
-      assert(noRootWarns.length === 1, `无 root agent 告警应限频为一次：${JSON.stringify(fixture.logs)}`)
+      assert(fixture.archiveLog.length === 0 && fixture.steers.length === 0 && fixture.followups.length === 0, '无 root agent 时不得归档或投递')
+      assert(fixture.logs.filter((entry) => entry.level === 'warn' && entry.message.includes('model-decision-skipped')).length === 1, `无 root 告警应限频为一次：${JSON.stringify(fixture.logs)}`)
 
       fixture.addRoot('root')
       const rootEntry = fixture.agentMap.get('root')
@@ -1151,17 +1152,18 @@ async function run() {
       delete rootEntry.steer
       delete rootEntry.followup
       const notFunction = await watcher.runRootNow('root')
-      assert(notFunction.skipped === 'model-decision-skipped' && fixture.archiveLog.length === 0, `steer/followup 均非函数时应跳过：${JSON.stringify(notFunction)}`)
+      assert(notFunction.skipped === 'model-decision-skipped' && fixture.archiveLog.length === 0, `无 followup/steer 时应跳过：${JSON.stringify(notFunction)}`)
       assert(fixture.steers.length === 0 && fixture.followups.length === 0, '无可投递方法时不应调用任何 spy')
       rootEntry.steer = originalSteer
       rootEntry.followup = originalFollowup
+      fixture.setRootStatus('root', 'running')
 
       fixture.setSteerHandler(() => {
         throw new Error('steer sync boom')
       })
       const syncFailed = await watcher.runRootNow('root')
       assert(syncFailed.triggered === false && syncFailed.skipped === 'model-decision-failed' && syncFailed.delivery === 'steer' && fixture.archiveLog.length === 0, `steer 同步抛错应不归档：${JSON.stringify(syncFailed)}`)
-      assert(fixture.steers.length === 1 && fixture.followups.length === 0, 'steer 同步抛错时不得回退 followup')
+      assert(fixture.steers.length === 1 && fixture.followups.length === 0, 'steer 同步抛错不得回退 followup')
       assert(fixture.logs.some((entry) => entry.level === 'warn' && entry.message.includes('model-decision-failed: steer sync boom') && entry.message.includes('delivery=steer')), '应记录 steer 同步失败告警与 delivery')
       fixture.setSteerHandler(undefined)
       const recovered = await watcher.runRootNow('root')
@@ -1172,8 +1174,9 @@ async function run() {
     }
 
     const rejectFixture = makeFixture({ maxActive: 2, rows: finishedRows('r', 3) })
+    rejectFixture.setRootStatus('root', 'running')
     rejectFixture.setSteerHandler(() => Promise.reject(new Error('steer async boom')))
-    const rejectWatcher = makeWatcher(rejectFixture, { readSettings: () => ({ threshold: 3, modelDecides: true }) })
+    const rejectWatcher = makeWatcher(rejectFixture, { readSettings: () => ({ enabled: true, threshold: 3, modelDecides: true }) })
     try {
       const queued = await rejectWatcher.runRootNow('root')
       assert(queued.triggered === true && queued.prompted === 3 && queued.delivery === 'steer' && rejectFixture.steers.length === 1 && rejectFixture.followups.length === 0, `Promise 拒绝前应已排队：${JSON.stringify(queued)}`)
@@ -1188,13 +1191,13 @@ async function run() {
     }
   })
 
-  await test('A24 modelDecides=false 保持确定性归档；旧 readThreshold 兼容；开关切换清空状态', async () => {
+  await test('A24 modelDecides=false 保持确定性归档；旧 readThreshold 兼容；enabled=false 关闭；开关切换清空状态', async () => {
     const legacyFixture = makeFixture({ maxActive: 2, rows: finishedRows('l', 3) })
     const legacyWatcher = makeWatcher(legacyFixture, { readThreshold: () => 3 })
     try {
       const legacy = await legacyWatcher.runRootNow('root')
       assert(legacy.mode === 'deterministic' && legacy.archived === 3 && legacy.threshold === 3, `旧 readThreshold 接口应走确定性归档：${JSON.stringify(legacy)}`)
-      assert(legacyFixture.steers.length === 0 && legacyFixture.followups.length === 0, '旧 readThreshold 接口不得 steer 或 followup')
+      assert(legacyFixture.steers.length === 0 && legacyFixture.followups.length === 0, '旧 readThreshold 接口不得投递通知')
     } finally {
       legacyWatcher.dispose()
     }
@@ -1203,40 +1206,53 @@ async function run() {
       maxActive: 2,
       rows: [row('d1', 'det/one'), row('d2', 'det/two'), row('d3', 'det/three')],
     })
-    let settings = { threshold: 3, modelDecides: false }
+    let settings = { enabled: true, threshold: 3, modelDecides: false }
     const watcher = makeWatcher(fixture, { readSettings: () => settings })
     try {
       const deterministic = await watcher.runRootNow('root')
-      assert(deterministic.mode === 'deterministic' && deterministic.archived === 3, `关闭时应直接归档全部 eligible：${JSON.stringify(deterministic)}`)
-      assert(fixture.steers.length === 0 && fixture.followups.length === 0 && fixture.archiveLog.length === 3, '关闭时不得调用 steer/followup')
+      assert(deterministic.mode === 'deterministic' && deterministic.archived === 3, `关闭模型判定时应直接归档全部 eligible：${JSON.stringify(deterministic)}`)
+      assert(fixture.steers.length === 0 && fixture.followups.length === 0 && fixture.archiveLog.length === 3, '关闭时不得投递通知')
       assert(fixture.archiveLog.every((entry) => entry.request?.stopActivity === false), '确定性归档仍应使用 stopActivity:false')
-
-      const toggleFixture = makeFixture({
-        maxActive: 2,
-        rows: [row('t1', 'toggle/one'), row('t2', 'toggle/two'), row('t3', 'toggle/three')],
-      })
-      settings = { threshold: 3, modelDecides: true }
-      const toggleWatcher = makeWatcher(toggleFixture, { readSettings: () => settings })
-      try {
-        const prompted = await toggleWatcher.runRootNow('root')
-        assert(prompted.triggered === true && prompted.delivery === 'steer' && toggleFixture.steers.length === 1 && toggleFixture.followups.length === 0 && toggleFixture.archiveLog.length === 0, '开启模型模式后应走 steer 提示且不归档')
-        settings = { threshold: 3, modelDecides: false }
-        const archived = await toggleWatcher.runRootNow('root')
-        assert(archived.mode === 'deterministic' && archived.archived === 3, `热切换关闭后应恢复确定性归档：${JSON.stringify(archived)}`)
-        assert(toggleFixture.steers.length === 1 && toggleFixture.followups.length === 0 && toggleFixture.archiveLog.length === 3, '关闭后不应追加 steer/followup，且应归档 3 个')
-
-        toggleFixture.addRows('root', [row('n1', 'toggle/new-one'), row('n2', 'toggle/new-two'), row('n3', 'toggle/new-three')])
-        settings = { threshold: 3, modelDecides: true }
-        const reopened = await toggleWatcher.runRootNow('root')
-        assert(reopened.triggered === true && reopened.prompted === 3 && reopened.delivery === 'steer' && toggleFixture.steers.length === 2 && toggleFixture.followups.length === 0, `重新开启后应提示新候选：${JSON.stringify(reopened)}`)
-        const prompt = toggleFixture.steers[1].message.content[0].text
-        for (const expected of ['new-one', 'new-two', 'new-three']) assert(prompt.includes(expected), `重新开启后的 prompt 应包含 ${expected}`)
-        for (const old of ['toggle/one', 'toggle/two', 'toggle/three']) assert(!prompt.includes(old), `已归档旧候选不应出现在新 prompt：${old}`)
-      } finally {
-        toggleWatcher.dispose()
-      }
     } finally {
       watcher.dispose()
+    }
+
+    const disabledFixture = makeFixture({ maxActive: 2, rows: finishedRows('off', 3) })
+    let disabledSettings = { enabled: false, threshold: 3, modelDecides: false }
+    const disabledWatcher = makeWatcher(disabledFixture, { readSettings: () => disabledSettings })
+    try {
+      const off = await disabledWatcher.runRootNow('root')
+      assert(off.skipped === 'disabled' && off.threshold === 0 && disabledFixture.listCalls.length === 0 && disabledFixture.archiveLog.length === 0, `enabled=false 不扫描不归档：${JSON.stringify(off)}`)
+      disabledSettings = { enabled: true, threshold: 3, modelDecides: false }
+      const on = await disabledWatcher.runRootNow('root')
+      assert(on.mode === 'deterministic' && on.archived === 3, `重新开启后恢复清理：${JSON.stringify(on)}`)
+    } finally {
+      disabledWatcher.dispose()
+    }
+
+    const toggleFixture = makeFixture({
+      maxActive: 2,
+      rows: [row('t1', 'toggle/one'), row('t2', 'toggle/two'), row('t3', 'toggle/three')],
+    })
+    settings = { enabled: true, threshold: 3, modelDecides: true }
+    const toggleWatcher = makeWatcher(toggleFixture, { readSettings: () => settings })
+    try {
+      const prompted = await toggleWatcher.runRootNow('root')
+      assert(prompted.triggered === true && prompted.delivery === 'followup' && toggleFixture.followups.length === 1 && toggleFixture.steers.length === 0 && toggleFixture.archiveLog.length === 0, '开启模型模式后应发送通知且不归档')
+      settings = { enabled: true, threshold: 3, modelDecides: false }
+      const archived = await toggleWatcher.runRootNow('root')
+      assert(archived.mode === 'deterministic' && archived.archived === 3, `热切换关闭模型判定后应恢复确定性归档：${JSON.stringify(archived)}`)
+      assert(toggleFixture.followups.length === 1 && toggleFixture.steers.length === 0 && toggleFixture.archiveLog.length === 3, '关闭后不应追加通知，且应归档 3 个')
+
+      toggleFixture.addRows('root', [row('n1', 'toggle/new-one'), row('n2', 'toggle/new-two'), row('n3', 'toggle/new-three')])
+      settings = { enabled: true, threshold: 3, modelDecides: true }
+      const reopened = await toggleWatcher.runRootNow('root')
+      assert(reopened.triggered === true && reopened.prompted === 3 && reopened.delivery === 'followup' && toggleFixture.followups.length === 2 && toggleFixture.archiveLog.length === 3, `重新开启后应提示新候选：${JSON.stringify(reopened)}`)
+      const prompt = toggleFixture.followups[1].message.content[0].text
+      for (const expected of ['new-one', 'new-two', 'new-three']) assert(prompt.includes(expected), `重新开启后的 prompt 应包含 ${expected}`)
+      for (const old of ['toggle/one', 'toggle/two', 'toggle/three']) assert(!prompt.includes(old), `已归档旧候选不应出现在新 prompt：${old}`)
+    } finally {
+      toggleWatcher.dispose()
     }
   })
 
@@ -1262,13 +1278,9 @@ async function run() {
 
     const fixture = makeFixture({
       maxActive: 2,
-      rows: [
-        row('s0', 'sum/alpha'),
-        row('s1', 'sum/beta'),
-        row('s2', 'sum/gamma'),
-      ],
+      rows: [row('s0', 'sum/alpha'), row('s1', 'sum/beta'), row('s2', 'sum/gamma')],
     })
-    const settings = { threshold: 0, modelDecides: true }
+    const settings = { enabled: false, threshold: 0, modelDecides: true }
     const watcher = makeWatcher(fixture, { readSettings: () => settings })
     try {
       for (const id of ['s0', 's1', 's2']) {
@@ -1282,37 +1294,40 @@ async function run() {
         })
       }
       await watcher.flush()
-      assert(fixture.steers.length === 0 && fixture.followups.length === 0 && fixture.archiveLog.length === 0, '阈值 0 时不应提示或归档')
+      assert(fixture.followups.length === 0 && fixture.steers.length === 0 && fixture.archiveLog.length === 0, 'enabled=false 时不应提示或归档')
 
-      settings.threshold = 3
+      settings.enabled = true
       const prompted = await watcher.runRootNow('root')
-      assert(prompted.triggered === true && prompted.prompted === 3, `启用阈值后应提示：${JSON.stringify(prompted)}`)
-      const prompt1 = fixture.steers[0].message.content[0].text
-      for (const id of ['s0', 's1', 's2']) assert(prompt1.includes(`summary for ${id}`), `首次 prompt 应包含 ${id} 的摘要`)
-      assert(!prompt1.includes('（无摘要）'), '有摘要的候选不应显示无摘要')
+      assert(prompted.triggered === true && prompted.prompted === 3 && prompted.threshold === 3, `启用后应按 auto 阈值 3 提示：${JSON.stringify(prompted)}`)
+      const prompt1 = fixture.followups[0].message.content[0].text
+      for (const id of ['s0', 's1', 's2']) {
+        assert(prompt1.includes(`summary for ${id}`), `首次 prompt 应包含 ${id} 的摘要`)
+        assert(prompt1.includes(`"sessionId":"${id}"`), `首次 prompt 应包含 ${id} 的 sessionId`)
+      }
+      assert(!prompt1.includes('"lastAssistantMessage":null'), '有摘要的候选不应显示 null')
 
       settings.modelDecides = false
       const archived = await watcher.runRootNow('root')
       assert(archived.archived === 3 && fixture.archiveLog.length === 3, `确定性归档 3 个：${JSON.stringify(archived)}`)
-      assert(fixture.steers.length === 1 && fixture.followups.length === 0, '确定性归档不得追加 steer/followup')
+      assert(fixture.followups.length === 1 && fixture.steers.length === 0, '确定性归档不得追加通知')
 
       for (const id of [...fixture.archived]) fixture.archived.delete(id)
       settings.modelDecides = true
       const again = await watcher.runRootNow('root')
-      assert(again.triggered === true && again.prompted === 3 && again.delivery === 'steer' && fixture.steers.length === 2 && fixture.followups.length === 0, `归档后恢复候选应再次提示：${JSON.stringify(again)}`)
-      const prompt2 = fixture.steers[1].message.content[0].text
+      assert(again.triggered === true && again.prompted === 3 && again.delivery === 'followup' && fixture.followups.length === 2, `归档后恢复候选应再次提示：${JSON.stringify(again)}`)
+      const prompt2 = fixture.followups[1].message.content[0].text
       assert(!prompt2.includes('summary for s'), '归档后应清理该批候选的摘要，不应再展示旧摘要')
-      assert((prompt2.match(/（无摘要）/gu) ?? []).length === 3, `恢复后三个候选都应显示无摘要：${prompt2}`)
+      assert((prompt2.match(/"lastAssistantMessage":null/gu) ?? []).length === 3, `恢复后三个候选都应显示 null 摘要：${prompt2}`)
     } finally {
       watcher.dispose()
     }
   })
 
-  await test('A26 dispose 清空状态与定时器，之后不再 steer/followup 或归档', async () => {
+  await test('A26 dispose 清空状态与定时器，之后不再 followup/steer 或归档', async () => {
     const fixture = makeFixture({ maxActive: 2, rows: finishedRows('x', 3) })
-    const watcher = makeWatcher(fixture, { readSettings: () => ({ threshold: 3, modelDecides: true }) })
+    const watcher = makeWatcher(fixture, { readSettings: () => ({ enabled: true, threshold: 3, modelDecides: true }) })
     const first = await watcher.runRootNow('root')
-    assert(first.triggered === true && first.delivery === 'steer' && fixture.steers.length === 1 && fixture.followups.length === 0, 'dispose 前应正常 steer 提示且不调用 followup')
+    assert(first.triggered === true && first.delivery === 'followup' && fixture.followups.length === 1 && fixture.steers.length === 0, 'dispose 前应正常 followup 且不调用 steer')
     watcher.dispose()
     watcher.dispose()
     assert(watcher.disposed === true, 'dispose 应幂等并置 disposed')
@@ -1325,11 +1340,11 @@ async function run() {
     const after = await watcher.runRootNow('root')
     await watcher.flush()
     assert(after.skipped === 'disposed', `dispose 后 runRootNow 应跳过：${JSON.stringify(after)}`)
-    assert(fixture.steers.length === 1 && fixture.followups.length === 0, 'dispose 后不得再 steer/followup')
+    assert(fixture.followups.length === 1 && fixture.steers.length === 0, 'dispose 后不得再 followup/steer')
     assert(fixture.archiveLog.length === 0 && fixture.archived.size === 0, 'dispose 后不得归档')
   })
 
-  await test('A27 registerSubagentCleanup readSettings：热切换模型模式、关闭后归档、重新开启再提示', async () => {
+  await test('A27 registerSubagentCleanup readSettings：热切换模型开关、enabled 关闭后不扫描、重新开启再提示', async () => {
     const fixture = makeFixture({ maxActive: 2, rows: finishedRows('f', 3) })
     const listeners = []
     const effects = []
@@ -1360,7 +1375,7 @@ async function run() {
         callback(child)
       },
     }
-    let settings = { threshold: 3, modelDecides: true }
+    let settings = { enabled: true, threshold: 3, modelDecides: true }
     const handle = registerSubagentCleanup(ctx, (message) => warns.push(String(message)), {
       readSettings: () => settings,
       debounceMs: 0,
@@ -1371,32 +1386,39 @@ async function run() {
     assert(warns.length === 0, `注册不应告警：${warns.join('; ')}`)
     try {
       handle.notifyConfigChanged()
-      await fixture.waitUntil(() => fixture.steers.length === 1, 1000)
+      await fixture.waitUntil(() => fixture.followups.length === 1, 1000)
       await delay(10)
-      assert(fixture.archiveLog.length === 0 && fixture.followups.length === 0, '模型模式热更新后应只 steer 不归档、不调用 followup')
-      assert(fixture.steers[0].message.content[0].text.includes('sessionId: f-0'), '首次提示应列出全部候选')
+      assert(fixture.archiveLog.length === 0 && fixture.steers.length === 0, '模型模式热更新后应只 followup 不归档、不调用 steer')
+      assert(fixture.followups[0].message.content[0].text.includes('"sessionId":"f-0"'), '首次提示应列出全部候选')
 
       fixture.addRows('root', finishedRows('n', 3))
       handle.notifyConfigChanged()
-      await fixture.waitUntil(() => fixture.steers.length === 2, 1000)
+      await fixture.waitUntil(() => fixture.followups.length === 2, 1000)
       await delay(10)
-      const prompt2 = fixture.steers[1].message.content[0].text
-      assert(prompt2.includes('sessionId: n-0') && !prompt2.includes('sessionId: f-0'), '新增候选热更新后应只列新候选')
+      const prompt2 = fixture.followups[1].message.content[0].text
+      assert(prompt2.includes('"sessionId":"n-0"') && !prompt2.includes('"sessionId":"f-0"'), '新增候选热更新后应只列新候选')
 
-      settings = { threshold: 3, modelDecides: false }
+      settings = { enabled: true, threshold: 3, modelDecides: false }
       handle.notifyConfigChanged()
       await fixture.waitUntil(() => fixture.archiveLog.length === 6, 1000)
       await delay(10)
-      assert(fixture.steers.length === 2 && fixture.followups.length === 0, '关闭模型模式后热更新应恢复确定性归档且不再 steer/followup')
+      assert(fixture.followups.length === 2 && fixture.steers.length === 0, '关闭模型判定后热更新应恢复确定性归档且不再通知')
 
-      settings = { threshold: 3, modelDecides: true }
+      settings = { enabled: false, threshold: 3, modelDecides: true }
+      fixture.addRows('root', finishedRows('p', 3))
+      handle.notifyConfigChanged()
+      await delay(30)
+      assert(fixture.followups.length === 2 && fixture.archiveLog.length === 6, 'enabled=false 时模型开关也不得提示或归档')
+
+      settings = { enabled: true, threshold: 3, modelDecides: true }
       fixture.addRows('root', finishedRows('m', 3))
       handle.notifyConfigChanged()
-      await fixture.waitUntil(() => fixture.steers.length === 3, 1000)
-      const prompt3 = fixture.steers[2].message.content[0].text
-      assert(prompt3.includes('sessionId: m-0') && !prompt3.includes('sessionId: n-0'), '重新开启后应提示新一批候选')
+      await fixture.waitUntil(() => fixture.followups.length === 3, 1000)
+      await delay(10)
+      const prompt3 = fixture.followups[2].message.content[0].text
+      assert(prompt3.includes('"sessionId":"p-0"') && prompt3.includes('"sessionId":"m-0"') && !prompt3.includes('"sessionId":"n-0"'), '重新开启后应提示未询问过的新候选')
       assert(fixture.archiveLog.length === 6, '重新开启后不得再归档')
-      assert(fixture.followups.length === 0, 'steer 可用时热更新全程不得回退 followup')
+      assert(fixture.steers.length === 0, 'idle root 热更新全程不得调用 steer')
       assert(infos.some((line) => line.includes('SUBAGENT-AUTO-CLEANUP-ENGAGED')), '应记录 auto cleanup engaged')
     } finally {
       const autoEffect = effects.find((entry) => String(entry.label).includes('subagent auto cleanup'))
@@ -1405,16 +1427,29 @@ async function run() {
     }
   })
 
-  await test('A28 只有 followup 没有 steer 时回退 followup，失败不归档且可重试', async () => {
+  await test('A28 idle 缺 followup 不投递；running 无 steer 回退 followup；followup 失败可重试', async () => {
     const fixture = makeFixture({ maxActive: 2, rows: finishedRows('b', 3) })
-    delete fixture.agentMap.get('root').steer
-    const watcher = makeWatcher(fixture, { readSettings: () => ({ threshold: 3, modelDecides: true }) })
+    const rootEntry = fixture.agentMap.get('root')
+    const originalFollowup = rootEntry.followup
+    delete rootEntry.followup
+    const idleWatcher = makeWatcher(fixture, { readSettings: () => ({ enabled: true, threshold: 3, modelDecides: true }) })
+    try {
+      const idleNoFollowup = await idleWatcher.runRootNow('root')
+      assert(idleNoFollowup.skipped === 'model-decision-skipped' && fixture.steers.length === 0 && fixture.followups.length === 0 && fixture.archiveLog.length === 0, `idle root 缺 followup 时应跳过，不得调用 steer：${JSON.stringify(idleNoFollowup)}`)
+    } finally {
+      idleWatcher.dispose()
+    }
+
+    rootEntry.followup = originalFollowup
+    fixture.setRootStatus('root', 'running')
+    delete rootEntry.steer
+    const watcher = makeWatcher(fixture, { readSettings: () => ({ enabled: true, threshold: 3, modelDecides: true }) })
     try {
       const result = await watcher.runRootNow('root')
-      assert(result.triggered === true && result.prompted === 3 && result.delivery === 'followup', `无 steer 时应回退 followup：${JSON.stringify(result)}`)
+      assert(result.triggered === true && result.prompted === 3 && result.delivery === 'followup', `running root 无 steer 时应回退 followup：${JSON.stringify(result)}`)
       assert(fixture.steers.length === 0 && fixture.followups.length === 1 && fixture.followups[0].rootId === 'root', '回退路径应调用一次 followup 而非 steer')
       const prompt = fixture.followups[0].message.content[0].text
-      assert(prompt.includes('sessionId: b-0') && prompt.includes('sessionId: b-2'), '回退 prompt 应列出全部候选')
+      assert(prompt.includes('"sessionId":"b-0"') && prompt.includes('"sessionId":"b-2"'), '回退 prompt 应列出全部候选')
       assert(fixture.logs.some((entry) => entry.level === 'info' && entry.message.includes('prompt-queued=new:3 total:3 delivery=followup')), '回退日志应标明 delivery=followup')
       assert(fixture.archiveLog.length === 0, '回退 followup 也不得自动归档')
     } finally {
@@ -1422,11 +1457,12 @@ async function run() {
     }
 
     const syncFixture = makeFixture({ maxActive: 2, rows: finishedRows('c', 3) })
+    syncFixture.setRootStatus('root', 'running')
     delete syncFixture.agentMap.get('root').steer
     syncFixture.setFollowupHandler(() => {
       throw new Error('followup sync boom')
     })
-    const syncWatcher = makeWatcher(syncFixture, { readSettings: () => ({ threshold: 3, modelDecides: true }) })
+    const syncWatcher = makeWatcher(syncFixture, { readSettings: () => ({ enabled: true, threshold: 3, modelDecides: true }) })
     try {
       const failed = await syncWatcher.runRootNow('root')
       assert(failed.triggered === false && failed.skipped === 'model-decision-failed' && failed.delivery === 'followup' && syncFixture.archiveLog.length === 0, `回退 followup 同步抛错应不归档：${JSON.stringify(failed)}`)
