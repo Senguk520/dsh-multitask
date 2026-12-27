@@ -239,13 +239,13 @@ When Agent Teams is enabled on the root session, the same choice also decides ho
 
 ## Every brief carries a task key
 
-The first line of every brief you dispatch is \`task: <slug>\` — write it on every dispatch path, including the ones the plugin does not check. What is enforced is narrower than that instruction: on \`subagent\`, \`subagent_fork\`, \`subagent_ptc\` and \`subagent_minimal\` a brief without a key is REFUSED, while \`subagent_preset\` and \`workflow\` take no part in deduplication — a key written there is harmless but has no effect and is never rejected. The slug is 3-64 characters, lowercase: \`[a-z0-9][a-z0-9._-]{2,63}\` — letters, digits, dot, underscore, hyphen. No spaces, no capitals, and it is not a pattern: never write a regular expression or a sentence as the slug.
+The first line of every brief you dispatch is \`task: <slug>\` — write it on every dispatch path, including the ones the plugin does not check. What is enforced is narrower than that instruction: on \`subagent\`, \`subagent_fork\`, \`subagent_ptc\` and \`subagent_minimal\` a brief without a key is REFUSED, while \`subagent_preset\` takes no part in deduplication — a key written there is harmless but has no effect and is never rejected. The slug is 3-64 characters, lowercase: \`[a-z0-9][a-z0-9._-]{2,63}\` — letters, digits, dot, underscore, hyphen. No spaces, no capitals, and it is not a pattern: never write a regular expression or a sentence as the slug.
 
 The same piece of work always carries the same slug; different work always carries different slugs (\`fix-gate-a\` vs \`fix-gate-b\`). Restarting, reassigning or taking over a task REUSES its original slug — that reuse is the only thing that makes the second dispatch recognisable as the same job, and a fresh slug invented for the same job is exactly the failure this key exists to prevent.
 
-On those four checked paths, while that slug is live, a second dispatch with it is refused and the refusal names the session already running it. The other two are NOT checked: on \`subagent_preset\` and \`workflow\` a duplicate slug is not detected, nothing is refused, and the same job can end up running twice — "the key will catch it" holds only where the key is read. There are three ways out and no others: wait for that worker to finish; stop it first with \`interrupt_agent\` and then dispatch (never \`send_message\` — that aborts the current turn and opens a NEW one, so the worker keeps running); or, if this genuinely is different work, give it a different slug. Keys are scoped to this conversation, so the same slug may be used again in an unrelated conversation.
+On those four checked paths, while that slug is live, a second dispatch with it is refused and the refusal names the session already running it. The other path is NOT checked: on \`subagent_preset\` a duplicate slug is not detected, nothing is refused, and the same job can end up running twice — "the key will catch it" holds only where the key is read. There are three ways out and no others: wait for that worker to finish; stop it first with \`interrupt_agent\` and then dispatch (never \`send_message\` — that aborts the current turn and opens a NEW one, so the worker keeps running); or, if this genuinely is different work, give it a different slug. Keys are scoped to this conversation, so the same slug may be used again in an unrelated conversation.
 
-The mirror-image mistake is reusing one slug for two different jobs: on a checked path the second dispatch is then refused on behalf of work that has nothing to do with it — and on the two unchecked paths it is not refused at all, the mistake simply goes through. Two jobs means two slugs, each dispatched on its own. A registered key occupies its slug for at most ten minutes only when the dispatch itself failed and no worker ever appeared — an unbound placeholder expires, so the same slug can be retried.
+The mirror-image mistake is reusing one slug for two different jobs: on a checked path the second dispatch is then refused on behalf of work that has nothing to do with it — and on the unchecked path it is not refused at all, the mistake simply goes through. Two jobs means two slugs, each dispatched on its own. A registered key occupies its slug for at most ten minutes only when the dispatch itself failed and no worker ever appeared — an unbound placeholder expires, so the same slug can be retried.
 
 ## Dispatching to another installed mode
 
@@ -1822,6 +1822,73 @@ const LIST_AGENTS_ROWS = LIST_AGENTS_SUBPATH
   : []
 
 /**
+ * ── ★ 委派组里的 workflow 行：按宿主是否仍携带该包二选一 ───────────────────────
+ *
+ * DSH **0.3.0-rc.3 起**删除了 workflow / Ralph 工具链（`dsh-workflow-ptc`、
+ * `dsh-tool-workflow`、`dsh-tool-ralph` 三个包从安装里整体移除）。本 preset 里
+ * 却仍无条件列着 active 的 `workflow-ptc` / `tool-workflow` 两行 ——
+ * 在 0.3.0-rc.3+（含 0.4）宿主上，loader 解析不到这两个包 → 两行 `never started`
+ * → `auditRows` 把整条 preset 判成 broken → **Multitask 模式从新会话选择器里消失**。
+ *
+ * 反向也不能无条件删：0.2.x 宿主上这两行是协调者唯一能拿到 `workflow` 编排工具
+ * 的来源（`coordinator-guard` 的保留集里仍留着 `'workflow'`，删掉行等于静默摘掉能力）。
+ *
+ * 判据复用 `listAgentsTrustedAnchors()` 的**可信锚点**：只有能证明「本机正在运行的
+ * 宿主安装」的目录才参与判定，猜测目录（cwd / 本文件目录）不算数。任一宿主锚点里
+ * 解析到 `@deepseek-ai/dsh-workflow-ptc` 的清单就保留；否则（确定没有 / 证明不了）
+ * 一律丢弃 —— 与 `probeListAgentsRow()` 的 `unknown` 默认丢行同一条保守方向。
+ *
+ * 测试/排障可以在进程启动前设 `DSH_MULTITASK_WORKFLOW_ROWS=1|0` 强行指定（同
+ * `DSH_MULTITASK_LIST_AGENTS_ROW` 的语义），未设或拼错回到自动探测。
+ */
+const WORKFLOW_PACKAGE = '@deepseek-ai/dsh-workflow-ptc'
+const WORKFLOW_OVERRIDE_ENV = 'DSH_MULTITASK_WORKFLOW_ROWS'
+const WORKFLOW_ROWS = decideWorkflowRows()
+
+function decideWorkflowRows() {
+  let keep = false
+  try {
+    const raw = String(process.env?.[WORKFLOW_OVERRIDE_ENV] ?? '').trim().toLowerCase()
+    if (['1', 'true', 'on', 'keep'].includes(raw)) keep = true
+    else if (['0', 'false', 'off', 'drop'].includes(raw)) keep = false
+    else keep = workflowPackageInstalled()
+  } catch {
+    keep = false
+  }
+  if (!keep) return []
+  return [
+    { id: 'workflow-ptc', name: '@deepseek-ai/dsh-workflow-ptc', config: { provider: 'spawn' } },
+    { id: 'tool-workflow', name: '@deepseek-ai/dsh-tool-workflow' },
+  ]
+}
+
+/**
+ * 可信锚点里是否至少有一个安装了 `@deepseek-ai/dsh-workflow-ptc`。
+ *
+ * 永不抛错：跑在模块求值路径上，抛错等于 preset 根本加载不出来。
+ *
+ * @returns 解析到该包时 true；没有可信锚点或解析不到时 false。
+ */
+function workflowPackageInstalled() {
+  try {
+    for (const anchor of listAgentsTrustedAnchors({ argv: process.argv, resourcesPath: process.resourcesPath })) {
+      try {
+        const requireFrom = createRequire(join(anchor, 'dsh-multitask-probe.js'))
+        requireFrom.resolve(`${WORKFLOW_PACKAGE}/package.json`)
+        return true
+      } catch (error) {
+        // 该锚点上没有这个包（或者是旧版不导出 package.json 的写法）：换下一个锚点。
+        // 用包名出现在错误信息里作更硬的判断：MODULE_NOT_FOUND 可能来自坏掉的依赖树。
+        if (errorCodeOf(error) === 'MODULE_NOT_FOUND' && !String(error?.message ?? '').includes(WORKFLOW_PACKAGE)) return false
+      }
+    }
+  } catch {
+    // 探测失败按「没有」处理：丢行只损失可选的编排工具，留行会让整个 preset 挂不上。
+  }
+  return false
+}
+
+/**
  * 可以透传给 `@deepseek-ai/dsh-compaction-basic` 的字段，及其合法性判据。
  *
  * 这五项是上游 `POLICY_CONFIG_KEYS`（`compaction-basic/src/config.ts`）里与
@@ -1861,6 +1928,15 @@ const COMPACTION_FIELDS = Object.freeze({
  * - 256k / 1M 这类大窗口上，触发点被 `0.8 × W` 封顶（或紧贴它），8k 的预留
  *   不会把压缩提前。
  *
+ * ⚠️ DSH 0.4 的 `compaction-basic` 把 `thresholdRatio` 缺省从 0.8 改成 0.9，并在
+ * 触发点处校验摘要请求至少留出 `minSummaryTokens`（默认 `min(16384, maxTokens)`）
+ * 的输出空间。沿用 0.9 时，全局兜底 `8192 / 8192` 在 64k 窗口上触发点变成
+ * `min(0.9W, W − H) = 57344`、余量 8192，扣掉 1/4 余量后摘要上限只剩 6144 < 8192，
+ * 会触发 `step compaction failed: compaction-basic: … fewer than minSummaryTokens`
+ * 并永久跳过该模型的自动压缩。`normalizeCompaction()` 因此总是显式写
+ * `thresholdRatio: 0.8`（0.2 ~ 0.3 宿主本来缺省就是 0.8，行为不变；0.4 上恢复
+ * 0.8 的触发点后 64k 窗口余量 13108，摘要上限 8192，恰好通过校验）。
+ *
  * 背景（只作对比，不是本 preset 要处理的对象）：上游 `compaction-basic` 自身的
  * 默认是 `headroomTokens: 65536`、`maxTokens` 跟随它，那是按大窗口挑的一组数；
  * 本 preset 不用这组值 —— 大窗口下 8k 的预留不会让压缩提前，小窗口下则更不容易
@@ -1873,6 +1949,15 @@ export const COMPACTION_DEFAULTS = Object.freeze({
   headroomTokens: 8192,
   maxTokens: 8192,
 })
+
+/**
+ * 本 preset 显式写给 `compaction-basic` 的 `thresholdRatio`。
+ *
+ * 0.2 ~ 0.3 宿主上这就是上游缺省（0.8）；0.4 把它改成了 0.9，并在触发点处新增
+ * `minSummaryTokens` 校验 —— 沿用 0.9 会让 `8192 / 8192` 的全局兜底在 64k 窗口上
+ * 摘要上限只剩 6144 < 8192，自动压缩被永久跳过。写回 0.8 是跨版本都成立的值。
+ */
+const COMPACTION_DEFAULT_THRESHOLD_RATIO = 0.8
 
 /**
  * 「按模型推导压缩预算」用的边界值 —— 与 `COMPACTION_FIELDS` 一样，**必须声明在
@@ -2183,6 +2268,12 @@ function normalizeCompaction(compaction) {
   if (config.maxTokens === undefined) {
     config.maxTokens = userHeadroom === undefined ? COMPACTION_DEFAULTS.maxTokens : userHeadroom
   }
+  // ★ DSH 0.4 的 `compaction-basic` 把 `thresholdRatio` 缺省从 0.8 调到 0.9，并在触发点
+  // 处要求摘要至少留出 `minSummaryTokens` 的输出空间；全局兜底 `8192 / 8192` 在 64k
+  // 窗口上沿用 0.9 会落到 6144 < 8192，进而永久跳过该模型的自动压缩。显式写回 0.8
+  // （0.2 ~ 0.3 宿主本来缺省就是 0.8，行为不变；0.4 上恢复 0.8 的触发点后校验通过）。
+  // 用户显式指定的 thresholdRatio 原样保留。
+  if (config.thresholdRatio === undefined) config.thresholdRatio = COMPACTION_DEFAULT_THRESHOLD_RATIO
   return { config }
 }
 
@@ -2534,7 +2625,8 @@ export function buildPlugins(options) {
       id: 'delegation',
       name: 'cordis:group',
       group: true,
-      isolate: { workflowEngine: true },
+      // workflowEngine 隔离只有携带 workflow 行的旧宿主才需要；0.4 已无此包。
+      ...(WORKFLOW_ROWS.length > 0 ? { isolate: { workflowEngine: true } } : {}),
       config: [
         { id: 'tool-subagent-control', name: '@deepseek-ai/dsh-tool-subagent-control' },
 
@@ -2700,9 +2792,9 @@ export function buildPlugins(options) {
           },
         },
 
-        { id: 'workflow-ptc', name: '@deepseek-ai/dsh-workflow-ptc', config: { provider: 'spawn' } },
-        { id: 'tool-workflow', name: '@deepseek-ai/dsh-tool-workflow' },
-        { id: 'tool-ralph', name: '@deepseek-ai/dsh-tool-ralph', disabled: true },
+        // ── workflow / Ralph：0.3.0-rc.3 起宿主已整体移除这些包 ──────────────
+        // 按宿主能力二选一（判据见 `WORKFLOW_ROWS` 上方）；0.4 下恒为空数组。
+        ...WORKFLOW_ROWS,
 
         // ── ★ 并发上限：**本模式不装任何守卫**，完全交给宿主 ──────────────────────
         //

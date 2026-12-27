@@ -210,7 +210,10 @@ await test('manifest declares the DSH range in top-level engines.dsh', async () 
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
   assert.equal(typeof manifest.engines?.dsh, 'string')
   assert.match(manifest.engines.dsh, />=0\.2\.2-rc\.5/)
-  assert.match(manifest.engines.dsh, /<0\.4\.0-0/)
+  // 0.4.x is supported too (the range widens to <0.5.0-0; DSH 0.4's
+  // compatibility preflight rejects bundles whose engines.dsh excludes 0.4).
+  assert.match(manifest.engines.dsh, /<0\.5\.0-0/)
+  assert.equal(manifest.dsh?.engines?.dsh, manifest.engines.dsh)
   assert.equal(manifest.peerDependencies['@deepseek-ai/dsh'], manifest.engines.dsh)
   assert.match(manifest.peerDependencies.react, /\^19\.0\.0/)
   assert.match(manifest.peerDependencies['@deepseek-ai/dsh-tool-registry-ptc'], />=0\.3\.0-rc\.1/)

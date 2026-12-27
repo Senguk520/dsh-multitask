@@ -50,11 +50,11 @@
   },
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.2-rc.5 <0.4.0-0"
+    "dsh": ">=0.2.2-rc.5 <0.5.0-0"
   },
   "dsh": {
     "engines": {
-      "dsh": ">=0.2.2-rc.5 <0.4.0-0"
+      "dsh": ">=0.2.2-rc.5 <0.5.0-0"
     },
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -69,9 +69,9 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.2.2-rc.5 <0.4.0-0",
-    "@deepseek-ai/dsh-tool-registry-native": ">=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-tool-registry-ptc": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh": ">=0.2.2-rc.5 <0.5.0-0",
+    "@deepseek-ai/dsh-tool-registry-native": ">=0.3.0-rc.1 <0.5.0-0",
+    "@deepseek-ai/dsh-tool-registry-ptc": ">=0.3.0-rc.1 <0.5.0-0",
     "react": "^18.2.0 || ^19.0.0"
   },
   "peerDependenciesMeta": {

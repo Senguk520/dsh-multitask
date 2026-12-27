@@ -18,7 +18,8 @@
  * ── 为什么不去读别的模式的内部结构 ──────────────────────────────────────────
  *
  * 刻意**只**用两样东西：注册表的 `list()`（拿到 id / 名称 / 描述 / 是否 broken）与
- * 上游的 `startActivation({ request: { agentPreset } })`。**不**解析别的 preset 的
+ * 上游的 `startActivation({ agentPreset, ... })`（0.2.2 起字段平铺在 spec 上）。
+ * **不**解析别的 preset 的
  * 插件行、不猜它的工具名、不读它的 config —— 那是别人家的实现细节，任何一次上游改版
  * 都会让本模块跟着坏。按「描述文本」挑模式，是唯一稳定且不越界的依据。
  *
@@ -302,29 +303,39 @@ export function apply(ctx, config) {
       return { ok: false, message: 'The subagent service is unavailable, so no mode can be dispatched to.' }
     }
 
-    // 与上游 `tool-subagent` 同形：可选字段只在有值时才写进去，避免用显式的 undefined
-    // 顶掉后端默认值。
-    const request = {
+    // 与上游 `tool-subagent` 同形：`startActivation()` 的 `SubagentActivationSpec`
+    // 直接吃 `prompt` / `parent` / `agentPreset` / `maxDepth` 这些字段（0.2.2-rc.5 起
+    // 就是如此；0.2.1-rc.2 删除了旧版的嵌套 `request` 壳）。可选字段只在有值时才
+    // 写进去，避免用显式的 undefined 顶掉后端默认值。
+    // `signal` 是必填的 AbortSignal（0.4 的 `trackStartup()` 第一行就调用
+    // `signal.throwIfAborted()`）：没有调用方信号时给一个永不触发的信号，别传 undefined。
+    let signal = exec?.signal
+    if (signal === undefined || signal === null) {
+      try {
+        signal = new AbortController().signal
+      } catch {
+        signal = undefined
+      }
+    }
+    const spec = {
+      provider: 'spawn',
+      label: typeof args?.description === 'string' && args.description !== '' ? args.description : `delegate to ${presetId}`,
       prompt: [{ type: 'text', text: prompt }],
       parent,
       agentPreset: presetId,
+      ...signal === undefined ? {} : { signal },
+      delivery: 'parent',
     }
     // `maxDepth` 只在服务能解析时才带上（能力位不匹配会在 startActivation 里被拒）。
     try {
       const maxDepth = subagents.resolveMaxDepth?.(1)
-      if (maxDepth !== undefined) request.maxDepth = maxDepth
+      if (maxDepth !== undefined) spec.maxDepth = maxDepth
     } catch {
       // 解析不了就不带：让服务用它自己的默认值。
     }
 
     try {
-      const activation = await subagents.startActivation({
-        provider: 'spawn',
-        label: typeof args?.description === 'string' && args.description !== '' ? args.description : `delegate to ${presetId}`,
-        request,
-        signal: exec?.signal,
-        delivery: 'parent',
-      })
+      const activation = await subagents.startActivation(spec)
       const subagentId = typeof activation?.childId === 'string' ? activation.childId : undefined
       if (subagentId === undefined) {
         return { ok: false, message: `Dispatching to "${presetId}" returned no subagent id.` }

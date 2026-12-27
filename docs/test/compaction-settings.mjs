@@ -51,8 +51,13 @@
 import { createHash } from 'node:crypto'
 import { COMPACTION_DEFAULTS, buildPlugins } from '../../presets/multitask/composition.mjs'
 
-/** 缺省预算 —— 与 `composition.mjs` 的 `COMPACTION_DEFAULTS` 必须是同一组数字。 */
-const DEFAULTS = Object.freeze({ headroomTokens: 8192, maxTokens: 8192 })
+/**
+ * 缺省预算 —— 与 `composition.mjs` 的 `COMPACTION_DEFAULTS` 同一组数字，
+ * 外加 `normalizeCompaction()` 恒写回的 `thresholdRatio: 0.8`（DSH 0.4 把上游
+ * 缺省改成 0.9，沿用 0.9 会让 8192/8192 在 64k 窗口上撞 `minSummaryTokens` 校验，
+ * 所以显式写回 0.8）。
+ */
+const DEFAULTS = Object.freeze({ headroomTokens: 8192, maxTokens: 8192, thresholdRatio: 0.8 })
 
 /** 本插件缺省的 headroom（H）—— 与 `COMPACTION_DEFAULTS.headroomTokens` 一致。 */
 const HEADROOM = 8192
@@ -307,9 +312,22 @@ test('C4 缺省不变量：maxTokens <= headroomTokens（摘要永远装得进�
     `缺省应为 8192 / 8192，实际 ${actual.headroomTokens} / ${actual.maxTokens}`,
   )
   assert(
-    sameValue(actual, COMPACTION_DEFAULTS),
-    `compaction-basic 行的 config 与 COMPACTION_DEFAULTS 不一致：` +
+    actual.headroomTokens === COMPACTION_DEFAULTS.headroomTokens &&
+      actual.maxTokens === COMPACTION_DEFAULTS.maxTokens &&
+      actual.thresholdRatio === 0.8,
+    `compaction-basic 行的 config 与 COMPACTION_DEFAULTS / thresholdRatio 0.8 不一致：` +
       `${JSON.stringify(actual)} vs ${JSON.stringify(COMPACTION_DEFAULTS)}`,
+  )
+  // DSH 0.4 的 `compaction-basic` 在触发点处校验摘要至少留下 `minSummaryTokens`
+  // （默认 min(16384, maxTokens)）的输出；`thresholdRatio: 0.8` + 8192/8192 在 64k
+  // 窗口上必须通过。0.9（0.4 的新缺省）则会落到 6144 < 8192，自动压缩被永久跳过。
+  const threshold = Math.floor(Math.min(65536 * actual.thresholdRatio, 65536 - actual.headroomTokens))
+  const room = 65536 - threshold
+  const summaryCap = Math.min(actual.maxTokens, Math.floor(room - Math.min(32768, room / 4)))
+  const minSummary = Math.min(16384, actual.maxTokens)
+  assert(
+    summaryCap >= minSummary,
+    `64k 窗口上摘要上限 ${summaryCap} 应 ≥ minSummaryTokens ${minSummary}（threshold=${threshold}）`,
   )
 })
 
@@ -642,17 +660,17 @@ const GOLDEN_OUTPUT = Object.freeze([
   {
     name: '{}',
     input: {},
-    sha256: '4e67da94099f498aee00a260ece87437a527d74b2e52b72ad373810c5e60e136',
+    sha256: 'c810ce95132b9d508344c033010d5e825828f0a6c40abad583c69a13a2a538b6',
   },
   {
     name: '{ compaction: { headroomTokens: 16384 } }',
     input: { compaction: { headroomTokens: 16384 } },
-    sha256: '9c49de39c7993e73423751f55fe9ed3e4c3e930c3be9e513a91f1b47412c7657',
+    sha256: '2d83701465fad4ccb26646125fdcd8071231cec12113e489e3b5c215ec5c6908',
   },
   {
     name: "{ modelPolicies: [{ provider: 'p', model: 'm', contextWindow: 1048576 }] }",
     input: { modelPolicies: [{ provider: 'p', model: 'm', contextWindow: 1048576 }] },
-    sha256: '70c99d69feed36be4a86914b2f9e228368d806492c55f47a9ed8b0b36c836116',
+    sha256: 'cfe28e92a1fcd240169c48c915962ab0825e968b33a3d89332e954ed1735d508',
   },
   {
     name: "{ compaction: { retainTokens: 5 }, modelPolicies: [{ provider: 'p', model: 'm', contextWindow: 131072 }] }",
@@ -660,7 +678,7 @@ const GOLDEN_OUTPUT = Object.freeze([
       compaction: { retainTokens: 5 },
       modelPolicies: [{ provider: 'p', model: 'm', contextWindow: 131072 }],
     },
-    sha256: '5e2d12260aa1d4fbd7630190001c80a7ae1c5fd0129af04d042a142b3d5a53b9',
+    sha256: '48ac0edc608095a6be1b6c74a9abdef1a812f7a21c4893afe6bedfa692abb846',
   },
   {
     name: '{ modelMap: {…4 类}, watchdog: { stallTimeoutMs: 120000, tickMs: 5000, mode: \'log\' } }',
@@ -673,12 +691,12 @@ const GOLDEN_OUTPUT = Object.freeze([
       },
       watchdog: { stallTimeoutMs: 120000, tickMs: 5000, mode: 'log' },
     },
-    sha256: '1be53b5854db3b6175fe2e3e953f818342b9216f32e74c0993307fe34a8a80e7',
+    sha256: '6d6ad39ec2d02d6cbbbba3b04a1f4880945432cfdd3de4d675e1e6fed4ac1912',
   },
   {
     name: '{ compaction: { headroomTokens: 0 } }（非法值，应被丢弃）',
     input: { compaction: { headroomTokens: 0 } },
-    sha256: '4e67da94099f498aee00a260ece87437a527d74b2e52b72ad373810c5e60e136',
+    sha256: 'c810ce95132b9d508344c033010d5e825828f0a6c40abad583c69a13a2a538b6',
   },
 ])
 
@@ -775,10 +793,10 @@ test('C7c 让位 ⇒ compaction-basic.config 不含 modelPolicies（即便传了
     !('modelPolicies' in withInput),
     `让位时即便传了合法 modelPolicies 也不应写进 config，实际 ${JSON.stringify(withInput)}`,
   )
-  // 键集逐条钉住：只有预算键 + auto，多一个都是回归。
+  // 键集逐条钉住：只有预算键 + thresholdRatio + auto，多一个都是回归。
   assert(
-    sameValue(Object.keys(withInput).sort(), ['auto', 'headroomTokens', 'maxTokens']),
-    `让位时 compaction-basic.config 的键应只有 auto / headroomTokens / maxTokens，` +
+    sameValue(Object.keys(withInput).sort(), ['auto', 'headroomTokens', 'maxTokens', 'thresholdRatio']),
+    `让位时 compaction-basic.config 的键应只有 auto / headroomTokens / maxTokens / thresholdRatio，` +
       `实际 ${JSON.stringify(Object.keys(withInput).sort())}`,
   )
 })

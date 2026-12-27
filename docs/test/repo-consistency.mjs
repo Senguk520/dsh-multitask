@@ -2680,9 +2680,9 @@ let mutantOk = false
   // 这里**只在内存里**改字符串，不碰磁盘（本文件对外的承诺就是永不写文件）。
   const source = read(COMPOSITION)
   const back = source.replace(
-    "        { id: 'workflow-ptc', name: '@deepseek-ai/dsh-workflow-ptc', config: { provider: 'spawn' } },",
+    "        { id: 'tool-subagent-control', name: '@deepseek-ai/dsh-tool-subagent-control' },",
     "        { id: 'concurrency-guard', name: local('./concurrency-guard.mjs'), config: { enabled: true } },\n" +
-      "        { id: 'workflow-ptc', name: '@deepseek-ai/dsh-workflow-ptc', config: { provider: 'spawn' } },",
+      "        { id: 'tool-subagent-control', name: '@deepseek-ai/dsh-tool-subagent-control' },",
   )
 
   if (back === source) {

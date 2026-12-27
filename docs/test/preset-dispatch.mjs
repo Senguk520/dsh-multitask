@@ -207,22 +207,27 @@ await test('D10 没有调用者 agent 时被拒', async () => {
 
 console.log('\n--- 4. 正常派发：请求长什么样 ---')
 
-await test('D11 ★ 派发请求带 agentPreset、provider 固定 spawn、prompt 是文本块', async () => {
+await test('D11 ★ 派发请求带 agentPreset、provider 固定 spawn、prompt 是文本块（平铺字段，不带嵌套 request）', async () => {
   started = []
   const out = await tool.execute({ preset: 'ptc', prompt: 'do it', description: 'bulk work' }, { agent: rootAgent })
   assert(out.ok === true && out.subagentId === 'child-123', `派发失败：${JSON.stringify(out)}`)
   assert(started.length === 1, '应当恰好启动一个子代理')
 
   const spec = started[0]
-  assert(spec.request.agentPreset === 'ptc', `agentPreset 是 ${JSON.stringify(spec.request.agentPreset)}`)
+  // DSH 0.2.1-rc.2 起 `SubagentActivationSpec` 直接吃 prompt / parent / agentPreset，
+  // 嵌套的 `request` 壳已被移除；再传 `request` 在 0.4 上会让 startActivation 读到
+  // 未定义的 spec.parent 并抛错。
+  assert(spec.request === undefined, '不得再传嵌套的 request 壳（0.4 已删除该字段）')
+  assert(spec.agentPreset === 'ptc', `agentPreset 是 ${JSON.stringify(spec.agentPreset)}`)
   assert(
     spec.provider === 'spawn',
     `provider 是 ${JSON.stringify(spec.provider)} —— 上游要求可跨 preset 的 provider 是 spawn（fork 不满足能力位）`,
   )
-  assert(spec.request.prompt?.[0]?.type === 'text', 'prompt 必须是文本内容块数组')
-  assert(spec.request.prompt[0].text === 'do it', 'prompt 文本被改写了')
-  assert(spec.request.parent === rootAgent, 'parent 必须是发起调用的那个 agent')
+  assert(spec.prompt?.[0]?.type === 'text', 'prompt 必须是文本内容块数组')
+  assert(spec.prompt[0].text === 'do it', 'prompt 文本被改写了')
+  assert(spec.parent === rootAgent, 'parent 必须是发起调用的那个 agent')
   assert(spec.label === 'bulk work', `label 未透传，实际：${JSON.stringify(spec.label)}`)
+  assert(spec.delivery === 'parent', `delivery 应为 parent，实际 ${JSON.stringify(spec.delivery)}`)
 })
 
 await test('D12 启动抛错时如实带回原因（不吞、不猜）', async () => {
